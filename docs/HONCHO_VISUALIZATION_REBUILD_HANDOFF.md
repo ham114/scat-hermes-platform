@@ -1,0 +1,352 @@
+# Honcho 优先的可视化模块重构设计与实施移交
+
+更新日期：2026-11-29，Asia/Shanghai。交接对象：在同一仓库继续实施的新对话。
+
+本次重构统一主 Agent、绘图 DS、审图 Qwen 的会话与记忆来源，解决图卡反馈不进入主对话、已保存偏好被任务说明覆盖、长对话膨胀、父子任务受预算牵连及真实图表交付失败。**当前完成了调查和方案记录，尚未实现这套重构，也没有替换生产。**
+
+本文件是实施入口；历史依据见 [原计划第 18.17 节](AUTONOMOUS_VISUALIZATION_PLAN.md#1817-统一上下文通用记忆与可视化任务重构2026-11-29实施前记录)。发生冲突时，以用户最新要求、本文件及原计划 18.17.6 为准，旧 P0—P6 和早期方案中的预算、图表专属记忆设计仅作历史记录。
+
+## 1 已确认的要求
+
+1. 固定 ECharts 等已验证可视化库，模型自由编写绘图代码；使用独立可识图模型检查实际结果，再交付用户。
+2. 绘图用独立 DS API，审图用 `qwen3.7-plus` API，均为官方直连。URL 和模型配置由现有服务端配置提供，禁止把密钥放进对话、源码、图表或 Git。
+3. **优先使用现有 Honcho**：负责长期记忆存储、异步归纳和召回。应用保留原始事件、投递回执、任务快照及一致性缓存，不另造语义偏好库。
+4. 用户对话、图卡反馈及任务结果进入统一会话。主 Agent 解释当前任务和显式记忆操作；DS、Qwen 使用同版本有效要求。
+5. 作用范围从自然语言和上下文理解。用户不填写 `scope`、`task_type` 或单位结构化参数；内部身份、版本、引用仍需结构化校验。
+6. 不增加每工具一套记忆页面或专属记忆接口。复用现有通用记忆控制；已删除的 `/api/v1/hermes/memory/chart-preferences` 保持 404。
+7. **项目程序不设置 token、模型/工具调用次数、Agent 轮次、绘图修订次数、每日消耗和费用硬限制**。不能改成更大数字继续限额。用量及费用估算只用于观测。
+8. API Key 预算/余额提醒可选，优先供应商原生告警，仅提醒，不自动停止；需要额外开发则跳过，不作为重构前置条件。当前没有配置实际告警。
+9. 保留模型自身容量、供应商限流、单次请求超时、容器资源隔离、并发调度、租约、取消、权限校验、幂等与 unknown 核实。这些不得变相成为累计费用/次数预算。
+10. 用户接受约 9/10 的图表，可第二轮反馈修订。真实数据、单位、明确任务缺失和不可读必须处理；普通坐标留白或轻微美观建议不能一律阻断。
+11. 复用现有 SQLite 任务队列、worker、Docker 沙箱、全量快照和调用账本，不另建任务队列。
+12. 修改最终作用于 `main` 和 `codex/jev-decision-integration` 两个分支，通过正常快进同步，禁止强推覆盖历史。
+13. 短日志输出终端；长证据留既有验证目录。此次移交较长，单独保存本文件；不要每做一步新建报告。
+
+## 2 当前代码、环境与生产基线
+
+### 2.1 Git 与本机
+
+- 仓库：`C:\python\scat-hermes-platform`，PowerShell；交接前两本地分支及 `origin` 均为 `00989da`。本文件提交后 HEAD 会前进，进入新对话必须重新核对。
+- 远端：`https://github.com/ham114/scat-hermes-platform.git`，此前已核实本人账号及推送权限；使用正常原子推送。
+- 未跟踪的 `docs/assets/uav-sensor-analysis.png` 是无关用户文件，保留，不加入此次提交。
+- 应用/测试 Python：`C:/ProgramData/anaconda3/envs/scat-frontend/python.exe`。
+- SSH 辅助 Python：`C:/ProgramData/anaconda3/python.exe`，已有 Paramiko；用 `-X utf8` 读取中文文件。
+- 前端使用现有 `frontend/node_modules` 和项目 npm 脚本，不随意重装依赖。
+- 截图：`C:/Users/24461/.codex/visualizations/2026/11/26/01a219c2-8b5b-7243-afc5-ffb8f7ce8e9f/release-qa/`。
+- 新对话先读取适用的 AGENTS.md 和当前权限；不得因为旧对话工具可用就假定新对话权限相同。
+
+### 2.2 上次核验的生产状态
+
+| 项目 | 已知值 |
+| --- | --- |
+| 宿主 | `h3c@172.26.67.148` |
+| 项目根目录 | `/home/h3c/project/python/scat-hermes-platform` |
+| 宿主 Python | `/home/h3c/anaconda3/envs/scat-agent/bin/python` |
+| 最近上线的运行时代码 | `a27ec82`；随后提交为方案/记录，不代表已部署新架构 |
+| 门户制品 | `20261128-main-context-12c7f33876d7` |
+| 实际在用 Compose | 上次仍为 `var/deploy/visualization/20261128/compose-after.json`，以运行容器标签再确认 |
+| 渲染镜像 | `sha256:5ceae598b2c551e8e5bc2432ece0e2a62d0467f918da92778f5bfa9ce56b7c80` |
+| 门户 | `https://172.26.67.148:8444/assistant` |
+| 容器 | platform、actions、hermes-main、visualization-worker、worker、hermes-worker、hermes-author、author-api，上次均 healthy |
+| 切换记录/备份 | `var/deploy/visualization/main-context-repair-20261128/`，七份 SQLite 和图表产物 |
+| 主状态 | `var/deploy/h7b/shared/state/` 下 bindings、tasks、results、diagnostics 等 SQLite |
+| 通用记忆状态 | `var/autonomy/memory/state.sqlite` |
+| 主 Agent 旧用量库 | `var/deploy/h7b/shared/homes/main/skill-loads.sqlite` |
+| Honcho | 现有自托管服务，当前适配层固定访问 `http://127.0.0.1:18140/v3` |
+
+以上是上次核验结果，不是新对话实时探测。实施前只读确认实际镜像、配置路径、服务及 Honcho 版本，禁止盲跑旧部署驱动。
+
+### 2.3 已有工具和证据
+
+- `.tmp/render-repair-release-20261128/ssh_transport.py`：已用过的持久 SSH/SFTP 连接辅助器，保留 known-host 校验。
+- `.tmp/main-context-repair-20261128/remote.py`：将本地 Python 脚本通过 SSH stdin 交给宿主执行；读完源码再用，输出须有界。
+- `.tmp/main-context-repair-20261128/`：旧候选测试、原生封装兼容、真实回执摘要和部署驱动；不是新版本一键部署器。
+- 宿主 `.tmp/memory-redesign-20261129/user-facing-snapshot.json`：2026-11-29 调查快照，仅含用户可见消息和任务请求。
+- 本机 `.tmp/memory-redesign-20261129/`：本轮调查和方案修订辅助脚本；不提交私有状态或截图。
+- 截图 `redesign-f1a0b7ef-{desktop,mobile}.png`、`redesign-dbc6151e-{desktop,mobile}.png`：已核验 SHA 的原任务图片。
+- SSH 和 GitHub 曾间歇超时/重置，后来恢复。网络失败不代表模型请求失败，不能因此重发 unknown 模型调用。
+
+## 3 必须复现的真实故障
+
+会话：`db4c8b73-3d6a-4b16-bbd2-20519c5603f5`；所属用户 `scat-researcher`，门户 HYN。时间为 2026-11-29 02:53—03:07 上海时间，7 次主对话加 1 次图卡反馈，8 个图表任务中 4 个失败。
+
+| 证据 | 已确认事实 |
+| --- | --- |
+| `825a5db885f640b9a71d5a345b310bad` | 图卡要求“将纵轴地速的单位改为米/每秒，后续如果没有特殊说明，都是用米/每秒作为地速单位”；修图成功、memory outcome=saved，源码有 0.514444 换算 |
+| 后续记忆状态 | 本地旧偏好库已保存该要求，主 Agent 的 memory_requests 快照也包含它；不能归因于本例未落库 |
+| 会话分裂 | 该反馈进入 visualization_dialogue，没进入 conversation_turns；主 Agent 和专业模型读取不同历史 |
+| `3e9f0e29860c4b898ff480d43719febc`、`6aaaae2068894865915dea75bfc6e56e` | 新热力图原话未改地速单位，主 Agent brief 自行写 kt，记忆和绘图历史又要求 m/s；Qwen 明确指出冲突，后者图片实际仍为 kt |
+| `run_3ebebddcc5fc464c9b7e4df723ad5af0` | 主 Agent 触发 max_llm_tokens；1784104 是应用保守计量，provider 输入554955/输出1096，不能混称实际计费 token |
+| `ecee0d0121534eac8c855c9c6c493dbf` | DS 已生成采用 m/s 的面板代码，随后父预算检查失败，未进入 Qwen |
+| 三个任务预算失败 | 散点/两次热力图实际计量28539/39931/20508，均低于60000；下一调用保守预留不足触发停止 |
+| 长对话 | 八个委派包1187→14573字节，逼近16000；另有128条历史等硬门槛，缺少整个上下文的持续治理 |
+| 图片与审核 | 手机图确有标题重叠、文本/刻度裁切；散点桌面自动留白被判 major 的依据不足。不能简单放松所有审核 |
+
+此前 `run_68f0fc83d0ba43f1869ebc815d51747d` 的100016全轨迹查询在250/509点时预算失败，错误码已通过旧修复在页面显示。保留该旧失败，不重置预算、不自动重跑。
+
+## 4 目标架构与职责
+
+```mermaid
+flowchart LR
+    U[主对话和图卡反馈] --> E[统一事件与请求入口]
+    E <--> H[Honcho 适配层与服务]
+    E --> A[主 Agent]
+    H --> C[共同任务上下文]
+    A --> C
+    C --> D[DS 自由绘图代码]
+    C --> Q[Qwen 审图]
+    D --> R[固定 Docker 渲染]
+    R --> Q
+    Q -->|具体修订意见| D
+    Q --> O[任务结果事件与产物]
+    O --> E
+```
+
+| 组件 | 责任 | 权威边界 |
+| --- | --- | --- |
+| 统一事件层 | 保存真实用户输入、反馈、可见回复、记忆回执及任务事件 | 来源、顺序、幂等与页面恢复；不自行推断长期偏好 |
+| Honcho | 长期存储、后台归纳、会话摘要及相关记忆查询 | 主要记忆系统；推断仍不能覆盖用户最新明确要求 |
+| 主 Agent | 解释当前任务，选数据，处理明确记住/更正/撤销，委派专业任务 | Agent 补充说明不能升级为用户指令 |
+| 上下文构建器 | 组合当前原话、近期事件、Honcho记忆、任务与授权引用 | DS/Qwen 共同语义输入的版本与摘要 |
+| DS | 自由编写和修订代码 | 读取全量授权快照，按共同要求绘图；没有独立长期记忆 writer |
+| Qwen | 看实际PNG、核对任务与数据依据、指出具体问题 | 读取与DS相同版本要求；审核建议不等于用户偏好 |
+| 队列/worker/账本 | 生命周期、租约、调用回执、恢复、计量 | 不按累计费用/次数/token阻断新任务 |
+
+保留固定库与渲染沙箱，不退回固定图形模板。Honcho、用户身份、模型密钥和模型执行代码的安全边界继续由服务端维护。
+
+## 5 统一事件与请求入口
+
+### 5.1 事件记录
+
+建议在现有 bindings 状态边界新增通用 conversation_events；确切表名可按仓库风格调整。内部字段至少包含 event_id、owner、thread_id、单调 sequence、request_id、kind、actor、content/content_sha、source_ref、目标 artifact/task、memory_epoch、created_at。
+
+事件包括 user.message、user.feedback、assistant.message、memory.operation、task.state、artifact.published。actor 明确区分 user/main/plot_ds/review_qwen/system；同一请求和来源事件的重试只能生成一个逻辑输入。事件源顺序使用提交序列，不能按异步完成时间把旧任务排成最新要求。展示语义状态与投递状态分开，不能把本地 pending 写成 Honcho 已保存。
+
+旧 conversation_turns 与 visualization_dialogue 通过只读适配/幂等迁移合并；核验原问题SHA和对话内容摘要，同一 chat 来源去重，图卡原话保留 user 作者和目标图。不得导入原生隐藏推理、凭据或未经归属核验的生成文本。
+
+### 5.2 图卡与主对话走同一请求链
+
+推荐复用主对话 runs 入口：图卡反馈作为 message，UI选中的 artifact 作为可选目标引用；服务端校验所属用户/会话后绑定请求上下文。该引用由页面提供并经后端校验，不要求用户填写作用范围。
+
+前端收到运行回执后展示本次用户反馈和主Agent进度，任务由主Agent正常委派；后续图表任务通过 run/request 关联显示。避免图卡直接创建图表任务的同时，又启动一条主Agent请求。主Agent询问澄清或未创建图时，应有可见回复和最终请求状态，不能让图卡永久等待task_id。
+
+旧 revisions/create POST 需要明确兼容策略：新版前端切到统一入口；旧接口若保留，必须转同一协调器，响应类型变动需版本化/更新客户端。无法兼容的旧页面返回明确刷新说明，不能继续从旧路径独立落任务。现有图表、文件、历史读取保持可用。复查自动展开/绘图相关watcher，确认读取不会意外触发第二次创建。
+
+### 5.3 跨本地库与远端写入
+
+本地用户事件提交与投递记录尽量在同一事务；跨任务库事件可复用已有持久outbox并按event_id归并。Honcho远端写入不属于SQLite事务，使用明确状态 pending/sending/acknowledged/unknown/failed。metadata中的事件ID不自动赋予Honcho幂等性；超时后按来源核对实际记录，不盲重发。复用已有投递机制，不新增消息中间件或另一套任务队列。
+
+## 6 Honcho 通信与即时一致性
+
+### 6.1 身份和会话映射
+
+- 沿用用户及删除世代隔离的workspace，同一用户的主Agent/DS/Qwen共用；不同用户继续隔离。
+- user peer 跨网页会话稳定。网页thread对应session，连续会话和图卡反馈不拆成许多微session。
+- main、plot_ds、review_qwen使用不同机器人peer，保证作者可追溯。用户允许建模，机器人关闭不必要画像和相互建模；标记属于peer还是session配置须按实际版本核验。
+- 所有身份由后端生成/绑定，模型只能给查询或用户事件引用，不能自行指定任意workspace/user。
+
+### 6.2 版本能力检查
+
+现有适配器只实现部分v3 HTTP操作。`scripts/prepare_honcho_test_source.py` 中的历史测试源码固定值为 `e2d2aba182862deeb846e5cd4a30a41bce0ed82a`，**不能据此认定当前生产版本**。先读取实际部署清单、镜像、SDK版本/源码与接口契约。
+
+R0必须给出：消息存取/过滤、跨会话用户上下文、session context与peer目标、语义chat、显式结论创建/查询/删除、来源证据、观察配置、暂停/删除、投递后查询这些能力的“当前支持/需要适配/需要升级”表。GET或只读源码检查不应触发模型推理；chat/representation/显式写入是否调用模型要分开记录。
+
+官方最新版文档仅作设计参考。若缺关键能力，先在隔离环境验证兼容或升级；不得偷偷升级生产Honcho，也不能回退成本地图表偏好库。接口具体参数以验证结果落定，不照抄最新版SDK。
+
+### 6.3 写入与读取
+
+用户原话和已选择记录的用户可见交互经统一入口送入Honcho，不用旧正则筛选“像偏好”才发送。来源内容按角色保存。完整点集、源码和PNG仍在既有数据/产物系统，Honcho接收必要文字、结果摘要和引用。
+
+每轮自动读取当前session上下文和同一user peer的跨会话相关记忆。不能只读session摘要而遗漏用户长期记忆，也不能仅取无关画像而丢最新反馈。复杂条件或旧图问题按需向Honcho语义问询，保留返回的真实证据引用；主Agent可以补查，专业模型缺上下文时通过统一适配层补查。
+
+### 6.4 刚提出的要求立即生效
+
+区分“本地记录成功”“Honcho消息/结论已存储”“归纳处理中”“已经可召回”。当前原话始终进入本轮任务，不等待后台归纳。用户明确说“以后默认…”时，主Agent按需调用当前版本支持的Honcho显式结论能力，写入自然语言要求及来源，取得并核对回执；普通对话继续由Honcho异步归纳，不为DS/Qwen额外加每轮提取调用。
+
+为支持写完立即新开会话，构建上下文时带上最近已确认记忆操作的原话/结论引用，直到有真实来源证据证明新要求已可召回。此处是事件与回执的一致性缓存，不保存另一份palette/units等语义状态表。不以固定睡眠或全局队列为零证明某条记忆就绪。
+
+临时要求保留在当前任务/session，例如“仅这张用节”；长期要求保留原话条件，例如“除非特别说明，地速用米/秒”。当前明确要求优先于相关先前要求，再应用长期默认，最后才是Agent选择。源字段ground_speed_knots不是用户要求显示kt的证据。
+
+### 6.5 更正、撤销、暂停及清空
+
+操作通过统一适配层落到Honcho，主Agent只能引用所属用户的真实原话和结论。普通纠正、单项撤销与整清分开验证：删除一条结论未必阻止旧消息重新推导，必须处理关联/派生与最新撤回证据，并做实际不复活测试。
+
+整清沿用memory epoch，撤销旧上下文、缓存、待投递及旧世代回调；禁止将旧历史自动导入新世代。暂停时停止记忆写入与读取，当前任务仍可使用本轮原话。Honcho故障时注明缓存/待投递/待核实状态，不假称已保存；本轮明确任务可按可用信息继续。
+
+## 7 上下文组装与专业委派
+
+建议新增独立于原生SDK的 `conversation_runtime` 薄层，路径名称是待实现建议，不是现有文件：
+
+| 建议模块 | 核心接口/数据 |
+| --- | --- |
+| events.py | append_input、append_task_event、list_events、require_owner；稳定event_id与单调序列 |
+| honcho.py | ingest、context、ask、remember_explicit、correct/forget、reconcile；封装已验证Honcho能力 |
+| context.py | build_turn_context、build_task_context；保留原话与来源，产生可复现摘要 |
+| requests.py | accept_chat/feedback、绑定目标/请求/运行/任务；统一幂等与进度 |
+| contracts.py | 内部事件/记忆回执/上下文模型；无需用户填写语义scope |
+
+先复用现有模块中的身份、状态、连接和投递，避免为了该包再引入框架或重复服务。
+
+### 7.1 主Agent与任务快照
+
+每轮构建：当前原话、活动任务和仍适用约定、必要近期事件、Honcho相关记忆、数据/图表引用。早期历史使用Honcho摘要和按需原文读取；当前指令和用户明确更正不可静默裁掉。原始事件完整保留，外发上下文按模型真实容量持续整理，不用“超过128条/16000字节便永久拒绝”代替治理。
+
+必须接入**主Agent原生实际出站请求**：只缩小DS/Qwen的包，主Agent仍从原生SessionDB加载全历史，不能解决长对话。核验固定Hermes API对显式conversation_history、空历史、session恢复与ephemeral instructions的优先级。旧解析可能只保留role/content，不应将历史工具调用协议拼成失配消息；历史语义上下文与当前轮合法工具协议分开处理。
+
+去掉 `attach_budget` 时，必须单独保留 `ReadonlyInputProjection`、回执哈希校验、不可信数据封装，以及必要的bridge绑定/清理和诊断钩子。SDK重建客户端也必须经过统一适配；不能只改一个client对象。
+
+Honcho摘要优先复用；若启用原生辅助压缩模型，其调用也进入统一观测和错误处理，不能保持隐藏调用。保留固定原生源码及工具权限校验，`services/hermes/budget.lock.json` 中的源码pin不能因名称含budget就一并删除；确需改适配钩子时更新对应契约及验证。
+
+### 7.2 同版本共同上下文
+
+建议内部快照包含schema_version、context_id、event_cursor、memory_epoch、Honcho回执/来源、当前user_message、有效任务说明、相关历史、memory_context、data_refs、target_artifact_id和canonical摘要。字段用于后端一致性，不是新的用户参数。序列化稳定、不可变、可重建。
+
+DS和Qwen请求携带完全相同的共同语义部分及摘要；Qwen另接实际PNG和独立数据核验依据。Agent的建议brief与用户原话分开归属；任务入口消解冲突，禁止将主Agent猜测的单位当作用户覆盖。补查产生新共同版本，影响任务的新信息不能只给一方。渲染、源码和审核回执绑定到正确任务、候选与快照。
+
+新反馈产生新事件和候选，保留旧产物可复现。独立任务按接受时要求执行，用户明确替换/取消目标时再改变相应生命周期；不因无关记忆变化重新生成所有旧图。
+
+## 8 代码改造清单
+
+| 当前文件/区域 | 改造要求 |
+| --- | --- |
+| `src/hermes_runtime/conversation_history.py`、`registry.py` | 接入统一事件，兼容旧问题SHA、历史、所有权和运行绑定；合并图卡来源 |
+| `src/hermes_runtime/client.py` | 请求准备时读取共享上下文；将实际历史输入交给原生API，保证幂等及unknown处理 |
+| `src/service/hermes_api.py` | 统一主对话/反馈入口与GET/SSE恢复；保留固定错误目录和真实阶段 |
+| `src/service/visualization_api.py` | 图卡创建/修订转统一协调路径；保留旧产物读取及权限，不留第二生产者 |
+| `src/hermes_runtime/honcho_memory.py` | 拆出/复用身份、开关、投递、更正、删除；退休正则筛选与admitted图表写入；适配Honcho完整上下文 |
+| `src/service/memory_api.py` | 复用通用入口；返回真实写入/归纳状态，兼容通用版本字段；专属图表记忆路由继续404 |
+| `src/application/visualization_tasks.py` | 使用共同上下文、目标图和原始事件；去除本地偏好语义及图成功才记忆的耦合 |
+| `src/visualization_runtime/delegation.py` | v2共同上下文；退休DS memory_changes解析和commit_memory副作用；旧任务v1只读兼容 |
+| `preferences.py`、`preference_extraction.py` | 作为旧迁移/兼容代码逐步退休，新路径不得调用extract/resolve/本地图表writer |
+| `worker.py`、`review.py`、`publication.py` | DS/Qwen共用上下文；自由代码与审图修订；发布不承担长期记忆提交 |
+| `contracts.py`、`settings.py` | 版本化上下文/回执契约，移除累计用量与修订次数限额；保留运行安全配置 |
+| `ledger.py`、`ledger_provider.py`、`parent_budget.py`、`store.py` | 调用账本改为观测和状态核实，移除预算准入/父预算耗尽联动；保留指纹、防重发和fencing |
+| `skill_budget.py`、`native_budget.py`、`skill_policy.py`、相关daily/job/campaign入口 | 审计主链所有隐藏额度门槛；新路径使用不阻断的用量观察器，保留权限guard和旧历史可读 |
+| `scripts/run_hermes_api.py` | 接上统一上下文与主Agent可用的Honcho操作，SDK client工厂接线完整；旧budget退出不误删投影/回调 |
+| `src/hermes_runtime/visualization_bridge.py`、`scripts/run_visualization_tool.py` | 服务端注入事件/身份/共同上下文引用，不让模型伪造用户原话或目标权限 |
+| `frontend/src/views/HermesAssistantView.vue`、`HistoryView.vue` | 统一展示主输入、图卡反馈与任务回流；刷新/历史继续一致 |
+| `frontend/src/components/VisualizationTaskPanel.vue`、`VisualizationArtifactView.vue` | 反馈走统一请求，显示真实记忆操作回执，不能以出图成功代替记忆保存 |
+| `frontend/src/api/hermes.ts`、`visualizations.ts`、`workspace.ts`、`memory.ts` | 统一请求和事件类型，兼容旧读取，移除图卡独立记忆版本写入决策 |
+| `.env.example`、配置/发布校验、相关文档 | 退休旧累计限额配置及依赖门禁；保留模型凭据、运行保护和来源说明 |
+
+上表是实施边界，不要求一次替换全部文件。原读写/恢复/权限检查必须在新接线测试通过后才能退休；旧预算错误码仍需解释历史，不能为了“无预算”删除旧失败原因。
+
+## 9 无预算限制的实施要求
+
+全面搜索 `max_llm_tokens/max_turns/max_tool_calls/max_cost/max_provider_requests/max_total_tokens/max_revisions/daily_*/parent_budget/validation_campaign` 的创建、预留、调用、配置验证和发布门禁。移除主Agent—可视化—Honcho新路径的本地累计门槛；后台/技能共享预算若影响这条链，需一起解耦，不能只删除worker一处判断。
+
+计量适配器只记录provider usage、缓存用量、估算费用和实际调用状态；估算与真实用量分列，缺失用量不伪造，费用告警不使任务失败。旧账本和unknown记录保留。原任务总时长预算与单HTTP/渲染技术超时分开，前者不能作为累计费用限制替代物。
+
+模型自身上下文/最大输出、供应商限流、GPU/容器调度和脚本沙箱边界属于能力或运行约束；不要误删权限检查、脚本安全边界或租约。原生框架默认迭代上限也要核验，不能靠设极大数字隐藏次数限制。确实无法推进时记录具体错误/停滞原因，不把固定调用次数当“预算耗尽”。
+
+单元/集成测试用模拟usage跨越旧60000、2000000、调用与日限额，证明不会本地拒绝，没必要真实花费到这些数值。真实模型测试按实际任务执行并记录成本，不再沿用旧80/120等数字作项目运行门槛。
+
+## 10 分阶段实施与中断点
+
+| 阶段 | 实施交付 | 验收条件 | 合理中断点 |
+| --- | --- | --- | --- |
+| R0 基线与能力 | 读取Git/生产/Honcho版本，故障快照、API能力表、预算耦合图、迁移映射 | 事实可复查；未知能力明确；没有生产写入或模型请求被当作只读 | 基线与接口方案落定后 |
+| R1 统一事件 | EventStore、输入/反馈幂等、旧历史读取桥、任务回流基础与前端接线 | 主对话和图卡交替输入在同一历史；目标正确；刷新/重启无重复输入；另一用户拒绝 | **建议新对话首批做到R0+R1**，先在隔离状态验证，不切换生产 |
+| R2 Honcho适配 | 当前版本读写、同用户跨session、显式记忆操作、投递核实、立即生效缓存、开关删除 | 真实Honcho合成数据；归纳暂停时当前任务及新会话正确；写入回执真实；unknown不重发 | Honcho独立契约与故障矩阵通过后 |
+| R3 共同上下文 | 主Agent实际历史接线、同版本DS/Qwen快照、旧图引用、受观测的摘要/补查 | 20/100轮及超过128事件可持续；任务要求保真；原始全量数据完整；出站上下文能核验 | 主Agent/专业模型接线均验证后 |
+| R4 生命周期与限额退休 | 替换预算适配为观察器、主/子任务解耦、删除隐藏门槛及DS记忆writer | 跨旧额度不拒绝；父轮正常结束不杀子任务；取消/撤权和unknown仍正确 | 新路径零预算阻断，旧回执兼容通过后 |
+| R5 端到端质量 | 真实主Agent+Honcho+DS+Docker+Qwen连续矩阵，数值与图面核对，桌面/手机 | 核心要求、真实产物和页面一致；次要美观可交付；非只测worker | 验收报告列明真实/模拟/未测，才能讨论生产切换 |
+| R6 迁移与上线 | 迁移演练、旧writer停用、回滚方案、离线候选镜像/前端预检、受控切换 | 保留旧数据/unknown/凭据隔离；读写来源唯一；实际源码/接口/页面一致；两个分支同步 | 切换并完成后验或恢复旧服务后汇报 |
+
+测试必须独立于上一阶段模型的“自称成功”。每阶段交付实现提交、关键验证和既有计划中的简短记录；长日志进入相应验证目录。不要把R5成功写在R1完成报告里。
+
+## 11 必须通过的验收矩阵
+
+| 场景 | 动作 | 核心证据 |
+| --- | --- | --- |
+| 同会话连续性 | 对话出图→图卡改单位→下一轮换数据 | 三者历史一致；新图数值和标签落实要求 |
+| 立刻新会话 | 明确长期默认后立即新建聊天 | Honcho结论/最新写入回执进入新上下文；新图正确 |
+| 归纳延迟 | 隔离环境暂停Honcho后台归纳 | 不依赖固定睡眠；即时修改和新会话仍使用明确新要求 |
+| 临时覆盖 | 默认m/s→仅本图kt→后续新图 | 当前图kt，后续恢复m/s；不产生新长期默认 |
+| 单独记忆 | 只说“以后地速用米/秒” | 无需出图也有真实Honcho操作回执 |
+| 图失败 | 记忆写入成功后让模拟渲染失败 | 图保持失败，记忆已确认状态独立保留 |
+| 多指标 | 高度米、地速m/s、升降率按原话 | 条件分别保留，不能一个units键覆盖全部 |
+| 主题切换 | 速度图→方向玫瑰图/无关任务 | 不继承不适用指标与图形要求 |
+| 定向旧图 | 新图发布后修改更早图 | 正确artifact及数据引用，不擅改最新图 |
+| 全量数据 | 509点/11页，预览少量样本 | 快照509点有序完整；模型不以预览替全量 |
+| 单位事实 | 原始kt→m/s，原始ft→m | 实际数值转换与静态标签一致，核验依据独立于DS文本 |
+| 两模型通信 | 给出修改意见并生成候选 | 实际出站共享上下文摘要相同，原话/反馈存在，Qwen看到实际PNG |
+| 自然语言条件 | “以后…除非…”、“本次…”、引用/解释 | 条件保留，引用和机器人自述不能变成明确默认 |
+| 撤销/删除 | 撤回一条及整体清空，随后旧后台任务完成 | 旧结论/缓存/世代不复活，新会话不恢复已删除偏好 |
+| 暂停记忆 | 关记忆后提当前修改，再恢复 | 当前任务可做；暂停期间不学习或召回 |
+| 用户隔离 | 两个实际身份查询/修改同引用 | 他人记录不可读写，workspace不是模型可选参数 |
+| 并发与恢复 | 重复request、页面刷新、worker重启 | 一条输入、逻辑任务不重复、状态可恢复 |
+| 结果未知 | 模拟Honcho或模型请求超时但服务端已收 | 进入核实路径，不自动重发未知非幂等写入 |
+| 父子生命周期 | 父回复结束/发生非取消错误 | 已接受子任务按自身生命周期继续，明确取消另测 |
+| 无人工预算 | 模拟用量跨旧全部限额 | 只有观测记录，无budget_exhausted本地阻断 |
+| 长对话 | 20轮、100轮、超过128事件 | 原话与活动约定保真；外发上下文不无控制线性增长 |
+| 图形覆盖 | 散点、直方、箱线、热力、玫瑰、多面板 | 请求指标全覆盖，统计/分箱合理，桌面手机可读 |
+| 审核校准 | 散点正常留白、说明缺失数0、轻微排版 | 不把可接受改进一律当major；真实单位/缺图仍阻断 |
+| 页面状态 | 入队、审图、修订、失败、发布、历史恢复 | Agent完成与图完成分开，明确阶段/错误，不假称记住 |
+
+报告分列确定性测试、模型响应回放、真实Honcho、真实主Agent、真实DS/Qwen、Docker数据/图面和实际生产页面。模拟或只读探针不能替代真实整轮；记录实际外发提示摘要及必要来源，避免保存隐藏推理和密钥。
+
+## 12 测试命令与已知环境差异
+
+现有快速基线（不是新实现验收，新增测试按各阶段增加）：
+
+```powershell
+C:/ProgramData/anaconda3/envs/scat-frontend/python.exe -m pytest tests/hermes_runtime/test_conversation_history.py tests/hermes_runtime/test_platform_api.py tests/hermes_runtime/test_readonly_projection.py tests/hermes_runtime/test_run_failures.py tests/visualization_runtime/test_delegation.py tests/visualization_runtime/test_model_evidence.py -q
+C:/ProgramData/anaconda3/envs/scat-frontend/python.exe -m ruff check src/hermes_runtime src/visualization_runtime src/service/hermes_api.py src/service/visualization_api.py
+```
+
+在 `frontend` 工作目录执行 `npm run check`。按项目Playwright配置运行相关e2e的chromium和mobile-chromium；新加图卡/记忆连续流测试，不能只重跑旧budget提示用例。新对话检查可用Browser技能，存在则按其工作流使用；否则沿用项目Playwright并说明。截图保存在仓库外授权目录。
+
+历史回归供比对：受影响后台330、前端187、最终相关44项及生产桌面/手机只读验证曾通过。Linux广泛回归844通过、1跳过、3失败；三项在旧基线同样失败：`test_authoring_s7::test_update_leaf_requires_dependent_version_repairs`，`test_skill_s2_completion::test_template_reuse_has_different_parameters_and_selective_branches`，`test_skill_s2_completion::test_draft_is_separate_hashed_and_cannot_add_unregistered_tools`。不要冒称全绿。
+
+Windows广泛测试有既有只读文件fsync的EBADF及清理差异。Linux曾因临时目录父路径/umask导致大批fixture错误，修正测试环境后才得到上述计数；一个依赖git可执行文件的测试在精简镜像中被排除，本机通过。新候选如需复现，使用无网络隔离容器、项目内basetemp及合适权限，保留基线对照，不为此次重构顺带改无关发布存储。
+
+## 13 迁移、部署与回滚
+
+### 13.1 迁移
+
+先做只读迁移报告，统计每用户/世代的有效旧偏好、撤销项、原话来源、对话与图卡记录。只迁移核验来源的有效状态；保留自然语言条件、身份和删除关系，不把旧失效偏好或所有历史助手描述重新灌入Honcho。
+
+沿用用户Honcho命名空间，识别既有记忆及未完成投递，避免重复导入。使用稳定migration/source ID和回执核对，先在隔离状态演练。原事件可按需迁移用于会话恢复，原图任务/产物只读保留，不替用户重跑。影子比较不得同时启用两套真实写入、两套归纳或重复付费生成。
+
+### 13.2 生产切换
+
+先完成候选代码、离线角色镜像、前端归档与独立端口门户预检，再选择无活动请求/任务的窗口。按实际在用Compose构建覆盖镜像，不改变DNS、凭据分发、其他业务配置或固定渲染环境。
+
+短暂停写，备份绑定/事件、任务、结果、诊断、记忆/投递、旧用量状态及产物，检查SQLite完整性。停用旧正则、DS memory writer和重复Honcho插件投递，开启唯一新路径。schema变更必须有兼容说明，服务启动就绪后再恢复入口。
+
+后验必须包括：角色健康和源码哈希、Honcho读写回执、专属记忆路由404、通用控制、旧图读取、真实新会话与图卡反馈、手机/桌面、任务和错误阶段、无重复输入/模型请求、无人工预算门槛。健康检查不是完整可用性证明。
+
+### 13.3 回滚
+
+保存准确镜像、Compose、门户制品、配置和迁移版本。新路径有写入后，不可直接用旧SQLite备份覆盖活库或清空新增事件。回滚到兼容读取的旧服务并保留新事件/回执，禁止再次启用两个记忆writer；若旧版不兼容，保持入口维护并恢复可读状态，先制定前向修复，不伪造schema版本。
+
+明确已知限制、未测项及回滚结果。旧failed/unknown记录保持原状，新代码只改善后续行为，不篡改历史成成功。
+
+## 14 新对话开始时的执行指令
+
+将下面文字复制到新的项目对话；不必重新描述历史。这里是可执行移交提示，不表示本轮已授权或执行了所有生产操作。
+
+```text
+请在 C:\python\scat-hermes-platform 继续实施 Honcho 优先的可视化模块重构。
+先完整读取 docs/HONCHO_VISUALIZATION_REBUILD_HANDOFF.md，以及 docs/AUTONOMOUS_VISUALIZATION_PLAN.md 第18.17.5—18.17.6节，再核对Git、适用AGENTS.md及实际环境。
+最新决定：Honcho负责主要长期存储/归纳/召回；主Agent解释当前任务并处理明确记忆操作；DS自由绘图、Qwen看实际图审查，两者共享同版本原话与记忆上下文。图卡反馈进入统一会话。
+项目程序不设token、调用次数、Agent轮次、绘图修订次数或费用硬限制，保留用量观测、运行安全、取消、幂等及unknown核实；不使用改大常数的办法。
+不增加工具专属记忆页/接口，不要求用户填写scope等作用范围参数；复用现有队列、Docker、ECharts、全量数据快照和调用账本。
+先实施R0和R1，完成基线/Honcho能力审计、统一事件与图卡入口的隔离验证后汇报，指出下一阶段依赖；本批不切换生产、不迁移生产记忆，不发起无关真实模型测试。
+持续维护移交文档及原计划中的阶段状态，区分已实现、已测试和待做。两个分支main与codex/jev-decision-integration正常快进同步，保留无关未跟踪图片docs/assets/uav-sensor-analysis.png。
+后续真实验收必须覆盖主Agent+Honcho+DS+Docker+Qwen+页面连续流程，不以worker或模拟测试冒充全链路通过。新增真实数据外发按具体目的地和数据范围核对授权；旧单次验收许可不代表任意数据或新目的地均可发送。
+```
+
+## 15 官方设计参考
+
+下列文档解释Honcho能力和推荐接线，实施时核对已部署版本，不能视为当前生产已支持全部接口：
+
+- [Honcho身份与会话设计](https://github.com/plastic-labs/honcho/blob/main/docs/v3/documentation/core-concepts/design-patterns.mdx)
+- [Honcho架构及异步处理](https://github.com/plastic-labs/honcho/blob/main/docs/v3/documentation/core-concepts/architecture.mdx)
+- [会话上下文与用户目标](https://github.com/plastic-labs/honcho/blob/main/docs/v3/documentation/features/get-context.mdx)
+- [语义问询与证据](https://github.com/plastic-labs/honcho/blob/main/docs/v3/documentation/features/chat.mdx)
+- [显式结论与消息操作](https://github.com/plastic-labs/honcho/blob/main/mcp/instructions.md)
+- [Hermes Honcho插件](https://github.com/plastic-labs/honcho/blob/main/hermes-plugin-honcho/README.md)
+- [阿里云原生预算提醒](https://www.alibabacloud.com/help/en/model-studio/budget-management)
+- [DeepSeek账号余额接口](https://api-docs.deepseek.com/api/get-user-balance/)

@@ -642,3 +642,7 @@ P5 不增加新的 `.env` API key。复用 `SCAT_AUTONOMY_CONFIG` 中已有 `mem
 - https://github.com/plastic-labs/honcho/blob/main/docs/v3/documentation/features/get-context.mdx
 - https://github.com/plastic-labs/honcho/blob/main/docs/v3/documentation/features/chat.mdx
 - https://github.com/plastic-labs/honcho/blob/main/mcp/instructions.md
+
+### 18.18 新对话实施移交（2026-11-29）
+
+详细设计、文件改造清单、R0—R6步骤、验收矩阵、迁移回滚和可直接复制的新对话指令已汇总至[Honcho可视化重构移交](HONCHO_VISUALIZATION_REBUILD_HANDOFF.md)。该文件作为后续实施入口，沿用18.17.5的无应用预算限制及18.17.6的Honcho优先通信设计。本次仅整理移交文档，没有实施重构、迁移生产记忆、切换服务或调用模型；新对话建议先完成R0和R1隔离验证后汇报。
