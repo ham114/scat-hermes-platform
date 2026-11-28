@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from application.context import ExecutionContext
+from hermes_runtime.conversation_events import ConversationEvents, canonical
 from hermes_runtime.conversation_history import ConversationHistory
 
 _RUN_ID = re.compile(r"run_[A-Za-z0-9_-]{1,128}\Z")
@@ -35,7 +36,7 @@ class RequestConflictError(RuntimeError):
     pass
 
 
-class RunRegistry(ConversationHistory):
+class RunRegistry(ConversationHistory, ConversationEvents):
     def __init__(
         self, path: Path, *, workspace_root: Path, max_active_per_owner=None, max_active_total=None
     ):
@@ -65,6 +66,7 @@ class RunRegistry(ConversationHistory):
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS runtime_admission_owners(scope_key TEXT PRIMARY KEY,owner_id TEXT NOT NULL)"
             )
+            self.initialize_events(conn)
             self.initialize_history(conn)
         self.path.chmod(0o600)
 
@@ -181,7 +183,12 @@ class RunRegistry(ConversationHistory):
         return [{"run_id": row[0], "request_id": row[1]} for row in rows]
 
     def reserve_request(
-        self, context: ExecutionContext, request_id: str, payload_sha256: str, message=None
+        self,
+        context: ExecutionContext,
+        request_id: str,
+        payload_sha256: str,
+        message=None,
+        target=None,
     ):
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -191,7 +198,29 @@ class RunRegistry(ConversationHistory):
                 if __import__("hashlib").sha256(message.encode()).hexdigest() != payload_sha256:
                     raise ValueError("Message digest mismatch")
                 # Inside the admission transaction: conflicts roll back both records.
+                self.require_thread(context.user_id, context.thread_id)
                 self.record_question(conn, context, request_id, message, payload_sha256)
+                envelope = canonical(target or {})
+                old_target = conn.execute(
+                    "SELECT envelope FROM conversation_request_targets WHERE scope_key=? AND request_id=?",
+                    (context.scope_key, request_id),
+                ).fetchone()
+                if old_target and old_target[0] != envelope:
+                    raise RequestConflictError("Request target changed")
+                conn.execute(
+                    "INSERT OR IGNORE INTO conversation_request_targets VALUES(?,?,?)",
+                    (context.scope_key, request_id, envelope),
+                )
+                self._append_event(
+                    conn,
+                    context,
+                    request_id,
+                    "user.feedback" if (target or {}).get("target_artifact_id") else "user.message",
+                    "user",
+                    message,
+                    "request:" + request_id,
+                    target_artifact_id=(target or {}).get("target_artifact_id"),
+                )
             known = conn.execute(
                 "SELECT 1 FROM runtime_runs WHERE scope_key=? AND request_id=?",
                 (context.scope_key, request_id),

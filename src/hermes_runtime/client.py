@@ -155,6 +155,16 @@ class HermesHTTPRuntime:
                 raise HermesRuntimeError("memory_request_conflict") from None
             if instructions:
                 body["instructions"] = instructions
+        target = self.registry.request_target(context, request_id)
+        if target:
+            target_instructions = (
+                "服务端已核验的本轮目标引用（与用户原话分开）："
+                + json.dumps(target, ensure_ascii=False, sort_keys=True)
+                + "。修改时使用指定 artifact_id；通过正常绘图工具委派。"
+            )
+            body["instructions"] = (
+                body.get("instructions", "") + "\n" + target_instructions
+            ).strip()
         data = await self._json(
             "POST",
             "/v1/runs",

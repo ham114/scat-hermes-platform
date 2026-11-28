@@ -66,6 +66,15 @@ def birth(pid):
         return None
 
 
+def deriver_batch_settings(*, production):
+    """Production accumulates context; isolated smoke tests may flush promptly."""
+    return {
+        "DERIVER_FLUSH_ENABLED": "false" if production else "true",
+        "DERIVER_REPRESENTATION_BATCH_WORK_UNIT_TARGET_TOKENS": "512" if production else "0",
+        "DERIVER_REPRESENTATION_BATCH_MAX_AGE_SECONDS": "1800" if production else "1",
+    }
+
+
 def main():
     global DEPLOY, LOGS, OWNER
     if sys.executable != ENV + "scat-agent/bin/python":
@@ -302,9 +311,6 @@ def main():
         DB_CONNECTION_URI="postgresql+psycopg://honcho:" + database + "@" + db_ip + ":5432/honcho",
         DERIVER_POLLING_STARTUP_JITTER_SECONDS="0",
         DERIVER_POLLING_JITTER_RATIO="0",
-        DERIVER_FLUSH_ENABLED="true",
-        DERIVER_REPRESENTATION_BATCH_WORK_UNIT_TARGET_TOKENS="0",
-        DERIVER_REPRESENTATION_BATCH_MAX_AGE_SECONDS="1",
         DERIVER_STALE_SESSION_TIMEOUT_MINUTES="1",
         PYTHONPATH=str(candidate / "source"),
         HOME=str(DEPLOY / "runtime"),
@@ -312,6 +318,7 @@ def main():
         TMP=str(DEPLOY / "runtime"),
         TEMP=str(DEPLOY / "runtime"),
     )
+    values.update(deriver_batch_settings(production=args.production))
     values.pop("HONCHO_API_KEY", None)
     values.pop("REASONING_TRACES_FILE", None)
     if args.production:

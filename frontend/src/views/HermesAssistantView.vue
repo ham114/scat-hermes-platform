@@ -45,6 +45,7 @@ interface Message {
   status?: string
 }
 interface Pending {
+  target?: import('@/api/hermes').ConversationTarget
   requestId: string
   message: string
   runId?: string
@@ -291,6 +292,7 @@ async function resume() {
         pending.requestId,
         pending.message,
         controller.signal,
+        pending.target,
       )
       pending.runId = state.run_id
       save()
@@ -313,6 +315,13 @@ async function resume() {
     stopping.value = false
     save()
   }
+}
+async function requestChart(message: string, target: import('@/api/hermes').ConversationTarget) {
+  if (readOnlyPreview || busy.value || conversation.value.pending) return
+  conversation.value.messages.push({ role: 'user', text: message })
+  conversation.value.pending = { requestId: newRequestId(), message, target, sequence: -1 }
+  save()
+  await resume()
 }
 async function send() {
   if (!canSend.value) return
@@ -610,7 +619,8 @@ onUnmounted(() => {
     <VisualizationTaskPanel
       :thread-id="conversation.threadId"
       :revision="taskRevision"
-      :read-only="readOnlyPreview"
+      :read-only="readOnlyPreview || busy || !!conversation.pending"
+      @request="requestChart"
       @available="hasAutonomousCharts = $event"
     />
     <div ref="messageEnd" />

@@ -203,6 +203,20 @@ class ConversationHistory:
                 WHERE scope_key=? AND run_id=? AND (status NOT IN ('completed','failed','cancelled','interrupted') OR (status=? AND output IS NULL))""",
                 (status, omitted, output, time.time(), context.scope_key, data["run_id"], status),
             )
+            final = db.execute(
+                "SELECT request_id,output,status FROM conversation_turns WHERE scope_key=? AND run_id=?",
+                (context.scope_key, data["run_id"]),
+            ).fetchone()
+            if final and final[2] == "completed" and final[1]:
+                self._append_event(
+                    db,
+                    context,
+                    final[0],
+                    "assistant.message",
+                    "main",
+                    final[1],
+                    "reply:" + data["run_id"],
+                )
             if status == "failed":
                 from hermes_runtime.run_failures import public_failure
 

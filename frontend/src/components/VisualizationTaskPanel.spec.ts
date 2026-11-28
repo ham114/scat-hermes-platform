@@ -1,8 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { HermesApiError } from '@/api/hermes'
 import { readMemoryVersion } from '@/api/memory'
-import { listVisualizations, readVisualization, reviseVisualization } from '@/api/visualizations'
+import { listVisualizations, readVisualization } from '@/api/visualizations'
 import VisualizationTaskPanel from './VisualizationTaskPanel.vue'
 import VisualizationArtifactView from './VisualizationArtifactView.vue'
 
@@ -60,20 +59,16 @@ describe('autonomous chart delivery', () => {
     expect(wrapper.text()).toContain('render_not_passed')
     wrapper.unmount()
   })
-  it('submits the generic memory version with feedback without specialized endpoints', async () => {
-    vi.mocked(readMemoryVersion).mockResolvedValue({ enabled: true, epoch: 3, revision: 8 })
-    vi.mocked(reviseVisualization).mockResolvedValue(task as never)
+  it('emits exact feedback and target to the unified conversation without reading memory', async () => {
     const wrapper = mount(VisualizationTaskPanel, { props: { threadId: 'thread' } })
     await flushPromises()
     await wrapper.get('textarea').setValue('后续高度默认使用米')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(vi.mocked(reviseVisualization).mock.calls[0]![2]).toMatchObject({
-      feedback: '后续高度默认使用米',
-      memory_epoch: 3,
-      memory_revision: 8,
-    })
-    expect(readMemoryVersion).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('request')).toEqual([
+      ['后续高度默认使用米', { target_artifact_id: artifact.artifact_id }],
+    ])
+    expect(readMemoryVersion).not.toHaveBeenCalled()
     wrapper.unmount()
   })
   it('distinguishes chart delivery from an unconfirmed memory result', async () => {
@@ -88,24 +83,11 @@ describe('autonomous chart delivery', () => {
     expect(wrapper.text()).not.toContain('本次明确的长期偏好已保存')
     wrapper.unmount()
   })
-  it('retains the request ID after an unknown POST and never automatically retries', async () => {
-    vi.mocked(reviseVisualization)
-      .mockRejectedValueOnce(new HermesApiError('unknown', true))
-      .mockResolvedValueOnce(task as never)
-    const wrapper = mount(VisualizationTaskPanel, { props: { threadId: 'thread' } })
+  it('blocks feedback while the main conversation has an unresolved request', async () => {
+    const wrapper = mount(VisualizationTaskPanel, { props: { threadId: 'thread', readOnly: true } })
     await flushPromises()
-    await wrapper.get('textarea').setValue('增大图例字号')
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-    expect(reviseVisualization).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain('入队结果尚未确认')
-    const request = vi.mocked(reviseVisualization).mock.calls[0]![2]
-    const recover = wrapper.findAll('button').find((b) => b.text() === '恢复原绘图请求')!
-    await recover.trigger('click')
-    await flushPromises()
-    expect(reviseVisualization).toHaveBeenCalledTimes(2)
-    expect(vi.mocked(reviseVisualization).mock.calls[1]![2]).toEqual(request)
-    expect(wrapper.text()).toContain('原始图表')
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.emitted('request')).toBeUndefined()
     wrapper.unmount()
   })
   it('keeps history readable while creation and feedback are disabled', async () => {
@@ -115,7 +97,7 @@ describe('autonomous chart delivery', () => {
     expect(wrapper.text()).toContain('原始图表')
     expect(wrapper.find('form').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('根据会话数据绘图')
-    expect(reviseVisualization).not.toHaveBeenCalled()
+    expect(wrapper.emitted('request')).toBeUndefined()
     wrapper.unmount()
   })
   it('discards an old artifact response after the thread changes', async () => {

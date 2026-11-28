@@ -2,7 +2,7 @@
 
 更新日期：2026-11-29，Asia/Shanghai。交接对象：在同一仓库继续实施的新对话。
 
-本次重构统一主 Agent、绘图 DS、审图 Qwen 的会话与记忆来源，解决图卡反馈不进入主对话、已保存偏好被任务说明覆盖、长对话膨胀、父子任务受预算牵连及真实图表交付失败。**当前完成了调查和方案记录，尚未实现这套重构，也没有替换生产。**
+本次重构统一主 Agent、绘图 DS、审图 Qwen 的会话与记忆来源，解决图卡反馈不进入主对话、已保存偏好被任务说明覆盖、长对话膨胀、父子任务受预算牵连及真实图表交付失败。**R0、R1 已在服务器隔离候选实现并验证；R2—R6 尚未完成，应用生产仍未切换。最新证据和限制见第16节。**
 
 本文件是实施入口；历史依据见 [原计划第 18.17 节](AUTONOMOUS_VISUALIZATION_PLAN.md#1817-统一上下文通用记忆与可视化任务重构2026-11-29实施前记录)。发生冲突时，以用户最新要求、本文件及原计划 18.17.6 为准，旧 P0—P6 和早期方案中的预算、图表专属记忆设计仅作历史记录。
 
@@ -350,3 +350,71 @@ Windows广泛测试有既有只读文件fsync的EBADF及清理差异。Linux曾�
 - [Hermes Honcho插件](https://github.com/plastic-labs/honcho/blob/main/hermes-plugin-honcho/README.md)
 - [阿里云原生预算提醒](https://www.alibabacloud.com/help/en/model-studio/budget-management)
 - [DeepSeek账号余额接口](https://api-docs.deepseek.com/api/get-user-balance/)
+
+
+## 16 R0 / R1 实施记录（2026-11-29）
+
+本批以 `a19254c` 为源快照，在服务器 `/home/h3c/project/python/scat-hermes-platform/.tmp/honcho-r01-20261129/candidate` 修改和测试，随后同步本机代码。仓库及父目录未发现适用 AGENTS.md；部署目录无 `.git`，不能以宿主目录冒充部署 Git 版本。无关未跟踪图片保持原样。本批未切换应用生产、未迁移生产记忆、未发起真实主Agent / DS / Qwen / Honcho语义推理测试。用户随后明确允许修改 Honcho 配置，归纳批处理配置纳入本批，实际生效状态另见下文。
+
+### 16.1 R0 实时基线和 Honcho 能力
+
+实际 Compose 仍为 `var/deploy/visualization/20261128/compose-after.json`。八个应用角色均 healthy。platform 实际镜像 `sha256:ff5d792963bc588a19022658f552484a423e5dfde5e0d2c7fd3e65b4a6dfeb9e`；hermes-main 为 `sha256:6990b56589caa03ec2150f2c9868828765d603f1e7b4df38de40c49717befa88`。这些是容器实际 Image 字段，不以 Compose 的旧 image 标签替代。运行中 platform 的 client.py SHA 为 `9e60ba53640257a3c04c88b56bd46daad68e7b04c2a5b47e028f33ba78df3024`，visualization_api.py SHA 为 `4ad38ae340f32846187aa75409c517b3fbc25e14520a8c32a1b66114c5ac3750`。
+
+Honcho API/deriver 使用相同实际镜像 `sha256:f251369c1c8c0db47e91bd68800e890330684188d38fb9cf53c1cd9524e823a9`；运行服务 `/openapi.json` 版本 **3.2.2**，镜像内 SDK **honcho-ai 2.5.1**。运行源码没有可核对 Git HEAD，因此保存镜像和源码 SHA 清单，不宣称部署 commit 等于历史测试 pin。运行中 config.py SHA 为 `9ca85c2b9c1d74c018a3c26c31e36b91c2b857f100df28dd84b4b597cff0aa3c`，sessions.py 为 `e1bf7ddafe0cca7994c3341c435d23c0178ecee69307779c99bdd8453a7aafce`。
+
+以下为**运行 OpenAPI + 镜像源码契约审计**，不等于真实读写/归纳验收；未向生产写入合成数据。
+
+| 能力 | 当前服务支持 / 应用接线 | 推理与下一阶段结论 |
+| --- | --- | --- |
+| 消息存取及过滤 | 支持 session messages POST、messages/list POST、单消息 GET/PUT；应用需适配分页和 metadata 来源过滤 | list POST 是只读查询；写消息可后台入归纳队列并调 embedding，不能算免费纯存储 |
+| 跨 session 用户上下文 | 支持 peers/user/context、card GET；现适配只接部分字段 | 无 search_query 的 card/context 读取现有资料；带 search_query 的 context/representation 会调 embedding |
+| session context / peer_target | 支持 session context GET，peer_target 可读同 user peer 跨会话 representation/card；peer_perspective 可选 | 需接入每轮读取，不能仅取摘要；不需升级服务才能接线 |
+| 语义 chat | 支持 workspace/peer chat POST | 会运行模型及检索，只按需调用，本批未调用 |
+| 显式结论创建/查询/删除 | 支持 conclusions POST、list POST、query POST、GET/DELETE ID | 创建调用 batch embedding，不是额外语义提取；语义 query 调 embedding；list/GET/DELETE 不等于 LLM 推理。需适配及真实隔离契约测试 |
+| 来源证据 | Conclusion 响应有 source_ids、session_id；手工结论源码明确 internal_metadata={}，没有 message_ids | 显式结论 API 不接任意 metadata/用户事件证据字段；必须由本地操作回执关联真实 user event 与远端 conclusion ID，不能伪造 Honcho 原生消息引用 |
+| 观察配置 | observe_me / observe_others 属于 SessionPeerConfig；peer card use/create 属于配置对象 | 同一 user 可观察；main/plot_ds/review_qwen 在 session 关闭不必要观察；R2 验证具体组合 |
+| 暂停 / 删除 | reasoning、summary、peer_card 有配置控制；workspace/session DELETE 支持，结论 DELETE 是软删除，reconciler 后清理向量 | 应用现有 enabled/epoch 要继续 fencing；单项撤销后不复活仍须 R2 实测，不能以 DELETE 204 证明 |
+| 超时后核实 | 消息可按来源 metadata 过滤/分页取回，结论可 list/GET 对账 | metadata 没有唯一约束保证；unknown 不盲重发。显式结论无幂等字段，需回执及内容/身份核实 |
+| 累积后归纳 | 支持 token 累积阈值、最长年龄、FLUSH 开关 | 无需每次绘图额外调提取模型；当前生产配置偏向测试即时 flush，见16.4 |
+
+目前未发现上述能力必须升级服务才能实现；SDK 与 API 版本不同，R2 优先按已部署 HTTP 契约适配，兼容问题须隔离验证，不能照抄最新版 SDK。
+
+只读状态统计：65 个 thread，106 条 conversation_turns，17 条 visualization_dialogue，21 个图任务（13 succeeded / 8 failed）；3 个 memory_users、2 条已 sent 旧 outbox、2 条 active 旧偏好。chat 原问题 SHA、dialogue 内容 SHA 校验无失配。故障快照保留原位置，105154 字节，SHA `08065c05d11b839c2bb74ac0c65bf6e8a84a64568b79479a8637d8919bc20ba3`。按用户/世代/状态脱敏分组在验证目录，不导出私有正文。
+
+迁移映射已落定：conversation_turns 由 scope_key→runtime_threads 的所属用户/会话核验，input_sha 校验；visualization_dialogue 的 chat:* 是已存在主对话的拷贝、chart:* 为图卡来源，按 owner/thread/source_id 核验去重；旧 chart_preferences 仅为后续迁移来源，需以 owner/epoch/state/evidence/source_artifact/supersedes 关系筛选，不能把 active 计数当作已获迁移授权。**没有执行生产迁移。**
+
+预算耦合扫描记录344处引用，主要链路为：主 Agent RunBudget/native_budget/skill_budget → parent allocations → visualization ledger/provider 预留 → worker 修订/任务期限；另有 daily、job/campaign 及验收门禁。R4须整体退休累计准入，R1没有将旧限制改大，也未声称已经解除旧生产预算。ReadonlyInputProjection、来源哈希、unknown和取消仍需保留。特别是 scripts/run_autonomy_proxy.py / DailyBudget 对 Honcho memory 角色仍有 daily 请求/用量 reserve 与429门槛，不能漏改；本批只调整归纳节奏，没有宣称已退休这些门槛。
+
+### 16.2 R1 实现边界
+
+- `ConversationEvents` 复用 bindings SQLite：稳定 event_id、单调提交 sequence、owner/thread/request、作者、正文 SHA、目标图/任务/epoch 字段；用户事件、目标 envelope、旧 turn 与 pending 投递意图同事务提交。冲突/繁忙全部回滚，重复 request 不重复输入。投递表目前为**未启用的 R2 投递基础**，pending 不表示 Honcho 已保存。
+- 图卡和手动绘图经主对话 runs 入口；服务端验证目标图与数据引用，原话保留，目标作为服务端 instructions 单独传给主 Agent。私有绘图桥校验显式图卡目标，禁止模型换成别的图或另走 create。请求号和目标保存在主对话 pending 中，未知回执不自动再次创建。
+- 新反馈出现在 conversation_turns / 主会话恢复中。主 Agent 澄清或没有创建图任务也可正常结束，前端不等待不存在的 task_id。旧写接口统一409并说明刷新页面，不再保留第二生产者；旧产物/文件/任务读取和取消保持原有权限。
+- 增加通用 `/threads/{thread_id}/events` 增量读取；旧历史为单独 legacy_items 只读桥，不自动投递旧历史至新记忆世代。任务状态/发布从既有 visualization_events 按稳定来源重放至统一事件，跨库中断可重复核实；无需新建任务队列。该回流为读取驱动基础，后台持续派发和 memory.operation 完整接线留 R2/R3。
+- 前端移除图卡独立 readMemoryVersion 和 create/revision POST 决策；复用主对话用户原话、请求恢复、进度与最终回复。不新增图表记忆页或用户 scope 参数。旧内部任务 v1 和语义 writer 尚供旧代码兼容，R2—R4 退休；不得把当前候选提前作为整套 Honcho 重构上线。
+
+### 16.3 服务器验证
+
+所有测试只在服务器执行。本机仅编辑、同步和 Git 操作。候选 `umask 077`，项目内 basetemp 先创建父目录；初次 fixture 权限和缺少父目录错误已修正，未通过修改业务逻辑绕过。
+
+| 类别 | 结果与限制 |
+| --- | --- |
+| 后端确定性 / 回放回归 | hermes_runtime + visualization_runtime：851 passed、1 skipped、3 failed；三项均在同服务器 `a19254c` 原快照对照复现，详见 baseline-tests.log。新增事件层覆盖并发幂等、目标变更冲突、所有权、重启、chat→feedback→chat、繁忙回滚、任务回流及无图澄清 |
+| 已有三项失败 | test_authoring_s7::test_update_leaf_requires_dependent_version_repairs；test_skill_s2_completion::test_template_reuse_has_different_parameters_and_selective_branches；test_skill_s2_completion::test_draft_is_separate_hashed_and_cannot_add_unregistered_tools |
+| 前端 | npm run check：187 tests通过，format/lint/typecheck/build通过；保留既有大 bundle 提示 |
+| 桌面 / 手机 Playwright | 6 passed，接口回放：主对话出图→图卡反馈进入runs→新版本→刷新不发POST；未知入队保留同request/target→恢复→取消；失败阶段说明。URL/title、非空、无overlay、console、图片完成与横向溢出检查通过 |
+| 浏览器路径 | Browser skill/runtime 未列出，按 frontend-testing-debugging 技能使用项目 Playwright；服务器已有固定renderer镜像内 Chromium，以 network none 容器运行，候选依赖在独立目录安装 |
+| 真实 Honcho | 仅 OpenAPI / 镜像源码 / 只读状态核验；没有合成消息、显式结论、真实归纳或跨session召回测试 |
+| 真实主Agent / DS / Qwen / Docker图面 / 生产页面 | 未运行新的真实连续流程；页面图像为合成fixture，不能当作绘图质量或默认规则验收 |
+
+长证据统一保存在服务器 `.tmp/honcho-r01-20261129/`：baseline.json、honcho-openapi.json、honcho-source-identity.txt、honcho-*.py、contracts-summary.json、budget-couplings.txt、migration-readonly-{counts,groups}.json、backend5.log、baseline-tests.log、front-check2.log、front-final2.log、targeted-final.log、e2e2.log、screenshots/。不得提交凭据、私有事件正文或原生隐藏推理。
+
+### 16.4 最新记忆节奏与后续依赖
+
+用户进一步确认：相邻几轮要求作为上下文送给绘图 Agent；**每个绘图请求都读取 Honcho 的同一 user peer / session 上下文**（包含可用 peer card / representation），普通持久语义归纳等累计消息/token 达阈值后触发，不按每次绘图另做一次提取。显式“以后默认…”仍须当前上下文立即生效，远端显式结论/回执由 R2 处理；不依赖自动归纳恰好完成。
+
+生产审计原值为 `DERIVER_FLUSH_ENABLED=true`、`DERIVER_REPRESENTATION_BATCH_WORK_UNIT_TARGET_TOKENS=0`、`DERIVER_REPRESENTATION_BATCH_MAX_AGE_SECONDS=1`。根因为旧 manage_honcho_test.py 将测试即时 flush 参数一并用于 --production。候选已分开生产与隔离smoke默认：生产 false / 512 / 1800，测试仍可 true / 0 / 1；配置样例同步。512 是每工作单元的累积触发阈值，1800秒是低流量老化兜底，**均不拒绝用户请求、不限制总用量/费用**，与每轮读取独立。用户已授权修改 Honcho 配置；现已实际应用并核验：在 network none、只读根文件系统的同镜像容器验证配置加载；切换前 active_queue_sessions=0、无 error 的 pending queue=0；只替换 API/deriver 的三个环境值，镜像、数据库及挂载不变，无 schema 迁移。两服务 `/health` 就绪、运行中 deriver 的实际 settings 为 False / 512 / 1800，切换后队列仍为0。八个应用角色保持原容器且 healthy，未切换应用候选。
+
+持久化环境文件仅更新这三个键；Honcho 管理脚本和配置样例同步修复，避免以后启动又带入测试参数。旧 API/deriver 容器以 `-before-batching` 后缀停止保留、restart=no，避免双writer；原环境与容器配置在服务器验证目录 honcho-batching/ 中以0600保留，含凭据，**禁止下载或提交该目录**。本次回滚预备已完成，未实际触发回滚，不能声称回滚演练通过。脱敏结果为 honcho-batching-result.json。批处理配置补充测试与事件/客户端/通用记忆回归60项通过（targeted-final.log）；最终 ruff 检查通过。前端最后格式化后 npm run check 再通过（front-final2.log）。这证明配置生效，不代表真实归纳/召回与跨轮默认流程已经验收。
+
+R2需要：按本次3.2.2契约适配可靠投递和unknown核实、source关联、epoch/暂停/删除、阈值归纳与每轮召回；R3接主Agent真实出站上下文及DS/Qwen同版本快照；R4退休全部累计预算和旧writer；R5验证“首次出图→以后默认的新反馈→第三次省略规则→多轮无关图后仍使用新默认”，并覆盖临时覆盖/撤销/新session/归纳延迟。**本批没有宣称最终默认规则流程已全链路通过。**

@@ -51,19 +51,6 @@ export const visualizationSources = (thread: string, signal?: AbortSignal) =>
     undefined,
     signal,
   )
-export const createVisualization = (
-  thread: string,
-  body: components['schemas']['CreateVisualization'],
-) => request<VisualizationTask>(base(thread) + '/visualizations', body)
-export const reviseVisualization = (
-  thread: string,
-  artifact: string,
-  body: components['schemas']['ReviseVisualization'],
-) =>
-  request<VisualizationTask>(
-    base(thread) + `/visualizations/${encodeURIComponent(artifact)}/revisions`,
-    body,
-  )
 export const cancelVisualization = (thread: string, task: string) =>
   request<VisualizationTask>(
     base(thread) + `/visualization-tasks/${encodeURIComponent(task)}/cancel`,

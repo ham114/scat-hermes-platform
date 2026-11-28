@@ -410,9 +410,7 @@ def test_natural_language_condition_is_preserved_and_reviewed_without_scope_fiel
     assert "scope" not in observed["review"][0]["proposed_memory_changes"][0]
 
 
-def test_generic_memory_status_preserves_http_delegation_and_cross_thread_defaults(
-    pipeline, memory
-):
+def test_legacy_internal_memory_contract_and_retired_http_writes(pipeline, memory):
     from types import SimpleNamespace
 
     from fastapi import FastAPI
@@ -467,9 +465,21 @@ def test_generic_memory_status_preserves_http_delegation_and_cross_thread_defaul
                 return {"memory_epoch": state["epoch"], "memory_revision": state["chart_revision"]}
 
             assert (await client.get(memory_path + "/chart-preferences")).status_code == 404
-            first = await client.post(
-                f"/api/v1/hermes/threads/{thread}/visualizations",
-                json={
+
+            async def legacy_create(tid, body):
+                from visualization_runtime.contracts import CreateVisualization
+
+                record = await app.create(
+                    contexts[tid],
+                    CreateVisualization.model_validate(body),
+                    parent_run_id="run_fixture",
+                    learn=True,
+                )
+                return httpx.Response(202, json={"task_id": record["task_id"]})
+
+            first = await legacy_create(
+                thread,
+                {
                     "request_id": "generic-create",
                     "intent": "绘制高度时间图，原始英尺",
                     "data_refs": [refs],
@@ -483,10 +493,23 @@ def test_generic_memory_status_preserves_http_delegation_and_cross_thread_defaul
             artifact = first_view.artifact_id
             feedback = "以后高度默认使用米，当前图也换算为米"
             changes.append({"key": "altitude_unit", "value": "m", "evidence": "以后高度默认使用米"})
-            revised = await client.post(
+            retired = await client.post(
                 f"/api/v1/hermes/threads/{thread}/visualizations/{artifact}/revisions",
                 json={"request_id": "generic-revise", "feedback": feedback, **await token()},
             )
+            assert retired.status_code == 409
+            from visualization_runtime.contracts import ReviseVisualization
+
+            row = app.revise(
+                context,
+                artifact,
+                ReviseVisualization(
+                    request_id="generic-revise", feedback=feedback, **await token()
+                ),
+                parent_run_id="run_fixture",
+                learn=True,
+            )
+            revised = httpx.Response(202, json={"task_id": row["task_id"]})
             assert revised.status_code == 202
             # Use the async worker directly: the surrounding HTTP client already
             # owns this event loop.
@@ -498,9 +521,9 @@ def test_generic_memory_status_preserves_http_delegation_and_cross_thread_defaul
                 observed["code"][-1]["context_sha256"] == observed["review"][-1]["context_sha256"]
             )
             changes.clear()
-            created = await client.post(
-                f"/api/v1/hermes/threads/{new_thread}/visualizations",
-                json={
+            created = await legacy_create(
+                new_thread,
+                {
                     "request_id": "generic-next-thread",
                     "intent": "画另一组高度图，使用默认偏好",
                     "data_refs": [new_ref],

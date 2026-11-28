@@ -29,6 +29,7 @@ from hermes_runtime.run_failures import public_failure
 from service.auth import verify_bearer
 from service.identity import get_analysis_owner_id
 from service.request_context import get_request_id
+from visualization_runtime.contracts import SourceReference
 
 router = APIRouter(prefix="/api/v1/hermes", tags=["Hermes"], dependencies=[Depends(verify_bearer)])
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
@@ -57,6 +58,7 @@ def get_runtime(request: Request) -> HermesHTTPRuntime:
     runtime = getattr(request.app.state, "hermes_runtime", None)
     if runtime is None:
         raise HTTPException(503, "Hermes runtime is unavailable")
+    runtime.visualization_tasks = getattr(request.app.state, "visualization_tasks", None)
     return runtime
 
 
@@ -81,6 +83,8 @@ class RunInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
     message: str = Field(min_length=1, max_length=32000)
+    target_artifact_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    data_refs: list[SourceReference] = Field(default_factory=list, max_length=16)
 
     @field_validator("message")
     @classmethod
@@ -231,6 +235,26 @@ async def messages(
     return page
 
 
+@router.get("/threads/{thread_id}/events")
+async def conversation_events(
+    thread_id: UUID,
+    runtime: Runtime,
+    owner: Owner,
+    after: int = Query(default=0, ge=0),
+    limit: PageLimit = 100,
+):
+    context = await _context(runtime, owner, thread_id)
+    tasks = getattr(runtime, "visualization_tasks", None)
+    if tasks is not None:
+        await asyncio.to_thread(runtime.registry.relay_task_events, context, tasks.jobs)
+    page = await asyncio.to_thread(runtime.registry.list_events, context, after=after, limit=limit)
+    if after == 0:
+        page["legacy_items"] = await asyncio.to_thread(
+            runtime.registry.legacy_events, context, tasks.jobs if tasks else None
+        )
+    return page
+
+
 @router.get("/threads/{thread_id}/runs")
 async def list_runs(thread_id: UUID, runtime: Runtime, owner: Owner, limit: PageLimit = 20):
     context = await _context(runtime, owner, thread_id)
@@ -240,6 +264,44 @@ async def list_runs(thread_id: UUID, runtime: Runtime, owner: Owner, limit: Page
 @router.post("/threads/{thread_id}/runs", status_code=202)
 async def create_run(thread_id: UUID, body: RunInput, runtime: Runtime, owner: Owner):
     context = await _context(runtime, owner, thread_id)
+    target = {}
+    if body.target_artifact_id or body.data_refs:
+        from service.visualization_api import translate
+
+        # Resolve the configured application without accepting any browser identity.
+        tasks = getattr(runtime, "visualization_tasks", None)
+        if tasks is None:
+            raise HTTPException(503, "Visualization request coordinator unavailable")
+        try:
+            if body.target_artifact_id:
+                await asyncio.to_thread(tasks.publisher.get, context, body.target_artifact_id)
+                target["target_artifact_id"] = body.target_artifact_id
+            refs = [SourceReference.model_validate(ref) for ref in body.data_refs]
+            if body.target_artifact_id and refs:
+                raise ValueError("target_and_sources_conflict")
+            for ref in refs:
+                if ref.kind == "readonly_result":
+                    await asyncio.to_thread(runtime.registry.require, context, ref.run_id)
+                    receipt = await asyncio.to_thread(
+                        tasks.receipts.get, context.scope_key, ref.run_id, ref.source_id
+                    )
+                    if receipt["payload_sha256"] != ref.payload_sha256:
+                        raise ValueError("source_digest_mismatch")
+                else:
+                    if tasks.artifacts is None:
+                        raise LookupError("source_unavailable")
+                    record = await tasks.artifacts.get_for_owner(ref.source_id, owner_user_id=owner)
+                    if (
+                        record is None
+                        or record.thread_id != context.thread_id
+                        or record.run_id != ref.run_id
+                        or record.payload_sha256 != ref.payload_sha256
+                    ):
+                        raise LookupError("source_unavailable")
+            if refs:
+                target["data_refs"] = [ref.model_dump(mode="json") for ref in refs]
+        except (LookupError, ValueError) as exc:
+            raise translate(exc) from None
     # Reconcile a prior run that finished while no browser was watching.
     active = await asyncio.to_thread(runtime.registry.active_run, context)
     if active:
@@ -250,7 +312,12 @@ async def create_run(thread_id: UUID, body: RunInput, runtime: Runtime, owner: O
     digest = hashlib.sha256(body.message.encode()).hexdigest()
     try:
         await asyncio.to_thread(
-            runtime.registry.reserve_request, context, str(body.request_id), digest, body.message
+            runtime.registry.reserve_request,
+            context,
+            str(body.request_id),
+            digest,
+            body.message,
+            target,
         )
     except (ThreadBusyError, RequestConflictError):
         raise HTTPException(409, "Thread is busy or request payload changed") from None

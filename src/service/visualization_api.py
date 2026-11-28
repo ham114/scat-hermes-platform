@@ -18,7 +18,7 @@ from visualization_runtime.contracts import (
     VisualizationTaskView,
 )
 from visualization_runtime.snapshots import SnapshotUnavailable
-from visualization_runtime.store import JobConflict, JobNotFound
+from visualization_runtime.store import JobNotFound
 
 router = APIRouter(
     prefix="/api/v1/hermes", tags=["Visualizations"], dependencies=[Depends(verify_bearer)]
@@ -50,25 +50,8 @@ def translate(exc):
 async def create(
     thread_id: UUID, body: CreateVisualization, runtime: Runtime, owner: Owner, tasks: Tasks
 ):
-    context = await _context(runtime, owner, thread_id)
-    try:
-        for ref in body.data_refs:
-            if ref.kind == "readonly_result":
-                await asyncio.to_thread(runtime.registry.require, context, ref.run_id)
-        runs = await asyncio.to_thread(runtime.registry.list_runs, context, 1)
-        if not runs:
-            raise JobConflict("visualization_parent_budget_unavailable")
-        history = (
-            await asyncio.to_thread(runtime.registry.delegation_history, context)
-            if hasattr(runtime.registry, "delegation_history")
-            else ()
-        )
-        row = await tasks.create(
-            context, body, parent_run_id=runs[0]["run_id"], learn=True, conversation=history
-        )
-        return await asyncio.to_thread(tasks.view, context, row["task_id"])
-    except (LookupError, ValueError) as exc:
-        raise translate(exc) from None
+    await _context(runtime, owner, thread_id)
+    raise HTTPException(409, "请刷新页面：绘图请求已改用统一会话 runs 入口")
 
 
 @router.get("/threads/{thread_id}/visualization-sources", response_model=VisualizationSourceList)
@@ -133,32 +116,8 @@ async def revise(
     owner: Owner,
     tasks: Tasks,
 ):
-    context = await _context(runtime, owner, thread_id)
-    try:
-        original = await asyncio.to_thread(tasks.publisher.get, context, artifact_id)
-        job = await asyncio.to_thread(tasks.jobs.get, context, original["task_id"])
-        with tasks.jobs.transaction() as db:
-            row = db.execute(
-                "SELECT run_id FROM visualization_parent_allocations WHERE task_id=?",
-                (job["task_id"],),
-            ).fetchone()
-        runs = await asyncio.to_thread(runtime.registry.list_runs, context, 1)
-        if row is None and not runs:
-            raise JobConflict("visualization_parent_budget_unavailable")
-        result = await asyncio.to_thread(
-            tasks.revise,
-            context,
-            artifact_id,
-            body,
-            parent_run_id=runs[0]["run_id"] if runs else row[0],
-            learn=True,
-            conversation=await asyncio.to_thread(runtime.registry.delegation_history, context)
-            if hasattr(runtime.registry, "delegation_history")
-            else (),
-        )
-        return await asyncio.to_thread(tasks.view, context, result["task_id"])
-    except (LookupError, ValueError) as exc:
-        raise translate(exc) from None
+    await _context(runtime, owner, thread_id)
+    raise HTTPException(409, "请刷新页面：图卡反馈已改用统一会话 runs 入口")
 
 
 @router.get("/threads/{thread_id}/visualizations/{artifact_id}/files/{file_id}")

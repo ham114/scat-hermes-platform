@@ -85,15 +85,20 @@ async function request<T>(path: string, body?: object, signal?: AbortSignal): Pr
 
 export const createHermesThread = (signal?: AbortSignal) =>
   request<{ thread_id: string }>(base, {}, signal)
+export interface ConversationTarget {
+  target_artifact_id?: string
+  data_refs?: import('./visualizations').DataReference[]
+}
 export const createHermesRun = (
   threadId: string,
   requestId: string,
   message: string,
   signal?: AbortSignal,
+  target: ConversationTarget = {},
 ) =>
   request<HermesRun>(
     `${base}/${encodeURIComponent(threadId)}/runs`,
-    { request_id: requestId, message },
+    { request_id: requestId, message, ...target },
     signal,
   )
 export const getHermesRun = (threadId: string, runId: string, signal?: AbortSignal) =>

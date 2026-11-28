@@ -59,11 +59,21 @@ async def invoke(payload):
     from visualization_runtime.paths import confined_path
     from visualization_runtime.settings import load_settings
 
-    path = lambda value: confined_path(ROOT, Path(value))
+    def path(value):
+        return confined_path(ROOT, Path(value))
+
     registry = RunRegistry(path(settings.HERMES_STATE_FILE), workspace_root=ROOT)
     context = registry.require_control_scope(payload["scope"], payload["source_run_id"])
     operation = payload["operation"]
     args = schemas()[operation][1].model_validate(payload["arguments"])
+    target = registry.request_target(
+        context, registry.request_for_run(context, payload["source_run_id"])
+    )
+    if operation in {"create_visualization", "revise_visualization"} and target.get(
+        "target_artifact_id"
+    ):
+        if operation != "revise_visualization" or args.artifact_id != target["target_artifact_id"]:
+            raise ValueError("trusted_visualization_target_mismatch")
     delegation = {}
     if operation in {"create_visualization", "revise_visualization"}:
         delegation = trusted_delegation(registry, context, payload["source_run_id"])

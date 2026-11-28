@@ -189,33 +189,19 @@ def test_api_scopes_files_revision_cancel_disabled_and_revocation(pipeline):
             refs = manifest["data_refs"]
             body = {"request_id": "api-create", "intent": "绘制本页", "data_refs": refs}
             created = await client.post(prefix + "/visualizations", json=body)
-            assert created.status_code == 202
-            assert (await client.post(prefix + "/visualizations", json=body)).json()[
-                "task_id"
-            ] == created.json()["task_id"]
+            assert created.status_code == 409
+            assert "刷新" in created.json()["detail"]
+            assert (await client.post(prefix + "/visualizations", json=body)).status_code == 409
             assert (
                 await client.post(prefix + "/visualizations", json=body | {"owner": "attacker"})
             ).status_code == 422
-            assert (
-                await client.post(prefix + "/visualizations", json=body | {"intent": "different"})
-            ).status_code == 409
-            cancelled = await client.post(
-                prefix + f"/visualization-tasks/{created.json()['task_id']}/cancel"
-            )
-            assert cancelled.json()["state"] == "cancelled"
             response = await client.post(
                 prefix + f"/visualizations/{artifact}/revisions",
                 json={"request_id": "revision", "feedback": "增大字号"},
             )
-            assert response.status_code == 202
-            assert await worker.run_once()
-            revision = (
-                await client.get(prefix + f"/visualization-tasks/{response.json()['task_id']}")
-            ).json()
-            assert revision["version"] == 2 and revision["state"] == "succeeded"
-            assert (
-                revision["artifact_id"] != artifact and revision["parent_artifact_id"] == artifact
-            )
+            assert response.status_code == 409
+            assert "刷新" in response.json()["detail"]
+            assert not await worker.run_once()  # retired routes never enqueue
             app.enabled = False
             assert (
                 await client.post(
@@ -244,7 +230,7 @@ def test_api_scopes_files_revision_cancel_disabled_and_revocation(pipeline):
             ).status_code == 409  # disabled
 
     asyncio.run(exercise())
-    assert calls == {"code": 2, "review": 2}
+    assert calls == {"code": 1, "review": 1}
 
 
 def test_bridge_cannot_forge_owner_paths_or_approval(monkeypatch):

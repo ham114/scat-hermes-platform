@@ -14,6 +14,7 @@ test('render failure explains the execution stage without claiming a review reje
 }, info) => {
   await page.addInitScript(
     ({ thread }) =>
+      !sessionStorage.getItem('scat-hermes-conversation-v1:visualization-qa') &&
       sessionStorage.setItem(
         'scat-hermes-conversation-v1:visualization-qa',
         JSON.stringify({ threadId: thread, messages: [] }),
@@ -147,6 +148,13 @@ test('delivers reviewed charts, revises with natural feedback, and restores hist
       return route.fulfill({ status: 201, json: { thread_id: thread } })
     if (path.endsWith('/model-tasks')) return route.fulfill({ json: { items: [] } })
     if (path.endsWith('/runs')) {
+      const body = route.request().postDataJSON()
+      if (body.target_artifact_id) {
+        expect(body.target_artifact_id).toBe(artifact)
+        expect(body.memory_epoch).toBeUndefined()
+        feedback = body.message
+        revision = true
+      }
       created = true
       return route.fulfill({
         status: 202,
@@ -165,14 +173,7 @@ test('delivers reviewed charts, revises with natural feedback, and restores hist
           items: created ? [...(revision ? [task(second, 2)] : []), task(first)] : [],
         },
       })
-    if (path.endsWith('/revisions')) {
-      const body = route.request().postDataJSON()
-      expect(body.memory_epoch).toBe(3)
-      expect(body.memory_revision).toBe(8)
-      feedback = body.feedback
-      revision = true
-      return route.fulfill({ status: 202, json: task(second, 2) })
-    }
+    if (path.endsWith('/revisions')) throw Error('obsolete producer called')
     if (path.includes('/files/'))
       return route.fulfill({
         contentType: 'image/png',
@@ -274,6 +275,7 @@ test('manual creation recovers the same unknown request and supports cancellatio
   let state = ''
   await page.addInitScript(
     ({ thread }) =>
+      !sessionStorage.getItem('scat-hermes-conversation-v1:visualization-qa') &&
       sessionStorage.setItem(
         'scat-hermes-conversation-v1:visualization-qa',
         JSON.stringify({ threadId: thread, messages: [] }),
@@ -316,12 +318,20 @@ test('manual creation recovers the same unknown request and supports cancellatio
       state = 'cancelled'
       return route.fulfill({ json: task() })
     }
-    if (path.endsWith('/visualizations')) {
+    if (path.endsWith('/runs')) {
       requests.push(route.request().postDataJSON())
       state = 'queued'
       return requests.length === 1
         ? route.fulfill({ status: 503, json: {} })
-        : route.fulfill({ status: 202, json: task() })
+        : route.fulfill({
+            status: 202,
+            json: {
+              run_id: 'run_recovered',
+              status: 'completed',
+              completed: true,
+              output: '请求已受理',
+            },
+          })
     }
     return route.fulfill({ json: { items: [] } })
   })
@@ -329,20 +339,21 @@ test('manual creation recovers the same unknown request and supports cancellatio
   await page.getByRole('button', { name: '根据会话数据绘图' }).click()
   await page.getByLabel('自主绘图要求').fill('将当前采样页画成两个子图')
   await page.getByRole('button', { name: '创建图表', exact: true }).click()
-  await expect(
-    page.getByText('入队结果尚未确认。请先刷新任务；恢复请求会使用原请求号。'),
-  ).toBeVisible()
+  await expect(page.getByText('助手暂时不可用，请稍后恢复本次请求。')).toBeVisible()
   expect(requests).toHaveLength(1)
   await page.reload()
-  await expect(page.getByRole('button', { name: '恢复原绘图请求' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '恢复本次请求' })).toBeVisible()
   expect(requests).toHaveLength(1)
   await page.getByRole('button', { name: '刷新图表任务' }).click()
   await expect(page.getByText('版本 1 · 排队中')).toBeVisible()
-  await page.getByRole('button', { name: '恢复原绘图请求' }).click()
-  await expect(page.getByRole('button', { name: '恢复原绘图请求' })).toHaveCount(0)
+  await page.getByRole('button', { name: '恢复本次请求' }).click()
+  await expect(page.getByRole('button', { name: '恢复本次请求' })).toHaveCount(0)
   expect(requests).toHaveLength(2)
   expect(requests[0]).toEqual(requests[1])
-  expect(requests[0]).toMatchObject({ memory_epoch: 4, memory_revision: 9 })
+  expect(requests[0]).toMatchObject({
+    message: '将当前采样页画成两个子图',
+    data_refs: [{ source_id: artifact }],
+  })
   expect(specializedRequests).toEqual([])
   await page.getByRole('button', { name: '取消绘图' }).click()
   await expect(page.getByText('版本 1 · 已取消')).toBeVisible()

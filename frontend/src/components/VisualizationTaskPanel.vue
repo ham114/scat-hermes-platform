@@ -1,77 +1,29 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
-import { HermesApiError, newRequestId } from '@/api/hermes'
-import { readMemoryVersion } from '@/api/memory'
 import {
   listVisualizations,
   visualizationSources,
-  createVisualization,
-  reviseVisualization,
   cancelVisualization,
   type VisualizationTask,
   type VisualizationSource,
 } from '@/api/visualizations'
 import VisualizationArtifactView from './VisualizationArtifactView.vue'
 const props = defineProps<{ threadId?: string; revision?: number; readOnly?: boolean }>()
-const emit = defineEmits<{ available: [value: boolean] }>()
+const emit = defineEmits<{
+  available: [value: boolean]
+  request: [message: string, target: import('@/api/hermes').ConversationTarget]
+}>()
 const items = ref<VisualizationTask[]>([])
 const enabled = ref(false)
 const error = ref('')
-const preferenceNotice = ref('')
 const acting = ref(false)
 const sources = ref<VisualizationSource[]>([])
 const selected = ref('')
 const intent = ref('')
 const showCreate = ref(false)
-type Pending = { memory_epoch?: number | null; memory_revision?: number | null } & (
-  | { thread: string; request_id: string; intent: string; data_refs: VisualizationSource[] }
-  | { thread: string; request_id: string; artifact: string; feedback: string }
-)
-const pending = ref<Pending>()
-const pendingKey = (thread: string) => 'scat-vis-pending-v1:' + thread
-function restorePending(thread?: string): Pending | undefined {
-  if (!thread) return
-  try {
-    const value = JSON.parse(sessionStorage.getItem(pendingKey(thread)) ?? 'null') as Pending | null
-    if (!value || value.thread !== thread || !/^[a-f0-9-]{36}$/i.test(value.request_id)) return
-    if ('artifact' in value) {
-      if (
-        /^[a-f0-9]{32}$/.test(value.artifact) &&
-        typeof value.feedback === 'string' &&
-        value.feedback.length <= 4000
-      )
-        return value
-    } else if (
-      typeof value.intent === 'string' &&
-      value.intent.length <= 8000 &&
-      Array.isArray(value.data_refs) &&
-      value.data_refs.length > 0 &&
-      value.data_refs.length <= 16 &&
-      value.data_refs.every(
-        (ref) =>
-          ref &&
-          ['readonly_result', 'analysis_artifact'].includes(ref.kind) &&
-          typeof ref.source_id === 'string' &&
-          typeof ref.run_id === 'string' &&
-          /^[a-f0-9]{64}$/.test(ref.payload_sha256),
-      )
-    )
-      return value
-  } catch {
-    /* Recovery storage is optional; history GETs remain available. */
-  }
-}
-watch(pending, (value) => {
-  try {
-    if (value) sessionStorage.setItem(pendingKey(value.thread), JSON.stringify(value))
-    else if (props.threadId) sessionStorage.removeItem(pendingKey(props.threadId))
-  } catch {
-    /* The current in-memory request ID is still retained. */
-  }
-})
 let generation = 0
-let controller: AbortController | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
+let controller: AbortController | undefined
 const labels: Record<string, string> = {
   queued: '排队中',
   generating: '编写绘图代码',
@@ -123,8 +75,6 @@ watch(
     sources.value = []
     enabled.value = false
     showCreate.value = false
-    pending.value = restorePending(props.threadId)
-    preferenceNotice.value = ''
     error.value = ''
     emit('available', false)
     void load()
@@ -155,76 +105,16 @@ async function prepare() {
     if (thread === props.threadId) error.value = '未能读取来源，请先在会话中查询真实数据。'
   }
 }
-async function submit() {
-  if (props.readOnly || acting.value || !pending.value) return
-  const request = pending.value
-  if (request.thread !== props.threadId) return
-  acting.value = true
-  error.value = ''
-  try {
-    if (!('memory_epoch' in request)) {
-      const token = await readMemoryVersion()
-      if (request.thread !== props.threadId) return
-      request.memory_epoch = token?.epoch ?? null
-      request.memory_revision = token?.revision ?? null
-      pending.value = { ...request }
-      preferenceNotice.value = token
-        ? token.enabled
-          ? '偏好是否保存以任务回执为准。'
-          : '记忆已暂停，本次要求只用于当前图表。'
-        : '记忆状态暂不可用，本次只修改当前图表；请稍后核对记忆状态。'
-    }
-    if ('artifact' in request)
-      await reviseVisualization(request.thread, request.artifact, {
-        request_id: request.request_id,
-        feedback: request.feedback,
-        memory_epoch: request.memory_epoch,
-        memory_revision: request.memory_revision,
-      })
-    else
-      await createVisualization(request.thread, {
-        request_id: request.request_id,
-        intent: request.intent,
-        memory_epoch: request.memory_epoch,
-        memory_revision: request.memory_revision,
-        data_refs: request.data_refs.map(({ kind, source_id, run_id, payload_sha256 }) => ({
-          kind,
-          source_id,
-          run_id,
-          payload_sha256,
-        })),
-      })
-    if (request.thread === props.threadId) {
-      pending.value = undefined
-      showCreate.value = false
-      await load()
-    }
-  } catch (cause) {
-    if (request.thread !== props.threadId) return
-    const unknown = !(cause instanceof HermesApiError) || cause.outcomeUnknown
-    if (!unknown) pending.value = undefined
-    error.value = unknown
-      ? '入队结果尚未确认。请先刷新任务；恢复请求会使用原请求号。'
-      : (cause as Error).message
-  } finally {
-    acting.value = false
-  }
-}
 function create() {
   const source = sources.value.find((s) => s.source_id === selected.value)
-  if (!source || !props.threadId || pending.value || !intent.value.trim()) return
-  pending.value = {
-    thread: props.threadId,
-    request_id: newRequestId(),
-    intent: intent.value.trim(),
-    data_refs: [source],
-  }
-  void submit()
+  if (!source || !props.threadId || props.readOnly || !intent.value.trim()) return
+  const { kind, source_id, run_id, payload_sha256 } = source
+  emit('request', intent.value.trim(), { data_refs: [{ kind, source_id, run_id, payload_sha256 }] })
+  showCreate.value = false
 }
 function revise(artifact: string, feedback: string) {
-  if (!props.threadId || pending.value || acting.value) return
-  pending.value = { thread: props.threadId, request_id: newRequestId(), artifact, feedback }
-  void submit()
+  if (!props.threadId || props.readOnly || acting.value) return
+  emit('request', feedback, { target_artifact_id: artifact })
 }
 async function cancel(task: string) {
   if (!props.threadId || props.readOnly || acting.value) return
@@ -250,13 +140,11 @@ async function cancel(task: string) {
     <header>
       <h2>自主图表</h2>
       <button @click="load">刷新图表任务</button
-      ><button v-if="enabled && !readOnly" :disabled="acting || !!pending" @click="prepare">
+      ><button v-if="enabled && !readOnly" :disabled="acting" @click="prepare">
         根据会话数据绘图
       </button>
     </header>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="preferenceNotice" role="status">{{ preferenceNotice }}</p>
-    <button v-if="pending" :disabled="acting || readOnly" @click="submit">恢复原绘图请求</button>
     <form v-if="showCreate && !readOnly" @submit.prevent="create">
       <label
         >数据来源<select v-model="selected" aria-label="绘图数据来源">
@@ -269,7 +157,7 @@ async function cancel(task: string) {
       <label
         >绘图要求<textarea v-model="intent" aria-label="自主绘图要求" maxlength="8000" />
       </label>
-      <button :disabled="acting || !!pending || !selected || !intent.trim()">创建图表</button>
+      <button :disabled="acting || !selected || !intent.trim()">创建图表</button>
     </form>
     <article v-for="task in items" :key="task.task_id">
       <p v-if="task.memory_outcome && memoryLabels[task.memory_outcome]" role="status">
@@ -296,7 +184,7 @@ async function cancel(task: string) {
         v-if="threadId && task.state === 'succeeded' && task.artifact_id"
         :thread-id="threadId"
         :artifact-id="task.artifact_id"
-        :read-only="readOnly || !enabled || acting || !!pending"
+        :read-only="readOnly || !enabled || acting"
         @revise="revise"
       />
     </article>
