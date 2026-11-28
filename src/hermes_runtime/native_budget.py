@@ -16,7 +16,7 @@ def verify_budget_source(root, source):
             raise RuntimeError("native_budget_source_mismatch")
 
 
-def attach_budget(agent, budget, bridge):
+def attach_budget(agent, budget, bridge, *, input_projection=None):
     if getattr(agent, "api_mode", None) != "chat_completions":
         raise RuntimeError("unsupported_budget_transport")
     # The separate auxiliary compression client is outside this bounded transport.
@@ -30,7 +30,15 @@ def attach_budget(agent, budget, bridge):
             return client
         client.max_retries = 0
         completions = client.chat.completions
-        completions.create = budget.wrap_create(completions.create)
+        bounded = budget.wrap_create(completions.create)
+        if input_projection is None:
+            completions.create = bounded
+        else:
+
+            def projected(**kwargs):
+                return bounded(**input_projection(kwargs))
+
+            completions.create = projected
         wrapped_clients.append(client)
         return client
 

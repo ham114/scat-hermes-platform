@@ -36,6 +36,8 @@ interface ToolStep {
   state: string
 }
 interface Message {
+  errorCode?: string
+  errorMessage?: string
   runId?: string
   steps?: ToolStep[]
   role: 'user' | 'assistant'
@@ -216,6 +218,11 @@ function assistant(): Message {
 }
 function finish(state: HermesRun) {
   const message = assistant()
+  if (state.status === 'failed') {
+    message.errorCode = state.error_code ?? 'run_failed'
+    message.errorMessage =
+      state.error_message ?? '本次运行执行失败，具体原因暂不可用。已产生的结果仍可查看。'
+  }
   if (state.status === 'completed') {
     if (state.completed === false || state.partial || state.interrupted)
       throw new HermesApiError('运行尚未完整结束，请查询状态。')
@@ -379,6 +386,8 @@ function historyMessages(rows: HistoryTurn[]): Message[] {
       role: 'assistant' as const,
       text: row.output ?? '回复未保存或暂不可用',
       runId: row.run_id ?? undefined,
+      errorCode: row.error_code ?? undefined,
+      errorMessage: row.error_message,
       status:
         (
           {
@@ -561,6 +570,10 @@ onUnmounted(() => {
         <div class="message-content">
           <strong class="message-role">{{ message.role === 'user' ? '你' : 'Hermes' }}</strong>
           <p>{{ message.text || (message.status === '处理中' ? '正在整理结果…' : '') }}</p>
+          <p v-if="message.errorMessage" role="status" class="error-message">
+            {{ message.errorMessage
+            }}<small v-if="message.errorCode">（{{ message.errorCode }}）</small>
+          </p>
           <details v-if="message.steps?.length" class="message-process">
             <summary>执行过程 · {{ message.steps.length }} 步</summary>
             <ol>

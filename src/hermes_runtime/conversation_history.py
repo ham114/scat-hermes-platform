@@ -108,6 +108,11 @@ class ConversationHistory:
             CREATE TABLE IF NOT EXISTS conversation_titles(
                 thread_id TEXT PRIMARY KEY, title TEXT NOT NULL, revision INTEGER NOT NULL);
         """)
+        db.execute("BEGIN IMMEDIATE")
+        if "error_code" not in {
+            row[1] for row in db.execute("PRAGMA table_info(conversation_turns)")
+        }:
+            db.execute("ALTER TABLE conversation_turns ADD COLUMN error_code TEXT")
         # Original bindings contain no questions. Preserve that absence explicitly.
         db.execute("""INSERT OR IGNORE INTO conversation_turns(scope_key,request_id,run_id,status)
             SELECT scope_key,request_id,run_id,'unavailable' FROM runtime_runs ORDER BY rowid""")
@@ -198,6 +203,15 @@ class ConversationHistory:
                 WHERE scope_key=? AND run_id=? AND (status NOT IN ('completed','failed','cancelled','interrupted') OR (status=? AND output IS NULL))""",
                 (status, omitted, output, time.time(), context.scope_key, data["run_id"], status),
             )
+            if status == "failed":
+                from hermes_runtime.run_failures import public_failure
+
+                code = public_failure(data | {"status": status})["error_code"]
+                db.execute(
+                    "UPDATE conversation_turns SET error_code=? WHERE scope_key=? AND run_id=? "
+                    "AND status='failed' AND (error_code IS NULL OR error_code='run_failed')",
+                    (code, context.scope_key, data["run_id"]),
+                )
 
     def history_threads(self, owner, limit=20, after=None):
         if type(limit) is not int or not 1 <= limit <= 100:
@@ -244,12 +258,15 @@ class ConversationHistory:
         with closing(self._connect()) as db:
             db.row_factory = __import__("sqlite3").Row
             rows = db.execute(
-                "SELECT id,request_id,run_id,input,output,status,created_at,updated_at,last_sequence FROM conversation_turns WHERE scope_key=? AND id<? ORDER BY id DESC LIMIT ?",
+                "SELECT id,request_id,run_id,input,output,status,created_at,updated_at,last_sequence,error_code FROM conversation_turns WHERE scope_key=? AND id<? ORDER BY id DESC LIMIT ?",
                 (context.scope_key, key, limit + 1),
             ).fetchall()
         page = [dict(row) for row in rows[:limit]]
         for item in page:
             item["input_available"] = item["input"] is not None
+            from hermes_runtime.run_failures import public_failure
+
+            item.update(public_failure(item))
         return {
             "items": list(reversed(page)),
             "next_cursor": cursor("turns", context.scope_key, page[-1]["id"])

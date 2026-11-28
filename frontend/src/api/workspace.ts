@@ -172,6 +172,8 @@ export async function readTrajectoryView(
 }
 
 export interface HistoryTurn {
+  error_code?: string | null
+  error_message?: string
   id: number
   request_id: string
   run_id: string | null

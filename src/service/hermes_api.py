@@ -25,6 +25,7 @@ from hermes_runtime.registry import (
     ThreadNotFoundError,
 )
 from hermes_runtime.results import ResultNotFoundError
+from hermes_runtime.run_failures import public_failure
 from service.auth import verify_bearer
 from service.identity import get_analysis_owner_id
 from service.request_context import get_request_id
@@ -124,7 +125,7 @@ async def _context(runtime, owner, thread_id) -> ExecutionContext:
 
 
 def _view(data):
-    return {key: value for key, value in data.items() if key in RUN_FIELDS}
+    return {key: value for key, value in data.items() if key in RUN_FIELDS} | public_failure(data)
 
 
 def _result_store(runtime):
@@ -205,7 +206,11 @@ async def messages(
     semaphore = asyncio.Semaphore(4)
 
     async def refresh(item):
-        if item["status"] not in TERMINAL and item["run_id"]:
+        recover_failure = item["status"] == "failed" and item.get("error_code") in (
+            None,
+            "run_failed",
+        )
+        if (item["status"] not in TERMINAL or recover_failure) and item["run_id"]:
             try:
                 async with semaphore:
                     await _poll(runtime, context, item["run_id"])
@@ -435,6 +440,18 @@ async def stream_events(
                             if key in EVENT_FIELDS[event.name]
                         }
                     data.update(event=event.name, run_id=event.run_id)
+                    if event.name == "run.failed":
+                        failure = public_failure(event.payload | {"status": "failed"})
+                        if failure["error_code"] == "run_failed":
+                            try:
+                                async with asyncio.timeout(3):
+                                    failure = (
+                                        public_failure(await runtime.get_run(context, run_id))
+                                        or failure
+                                    )
+                            except (HermesRuntimeError, TimeoutError):
+                                pass
+                        data.update(failure)
                     if event.name == "message.delta":
                         await asyncio.to_thread(
                             runtime.registry.save_delta,

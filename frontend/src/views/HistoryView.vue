@@ -209,6 +209,10 @@ onUnmounted(() => {
             </p>
             <small>Hermes · {{ labels[turn.status] ?? turn.status }}</small>
             <p>{{ turn.output ?? '回复未保存或暂不可用' }}</p>
+            <p v-if="turn.error_message" role="status">
+              {{ turn.error_message
+              }}<small v-if="turn.error_code">（{{ turn.error_code }}）</small>
+            </p>
           </article>
         </template>
       </section>

@@ -61,6 +61,28 @@ async function send(wrapper: ReturnType<typeof mount>) {
   await flushPromises()
 }
 describe('Hermes assistant', () => {
+  it('shows and retains a terminal budget failure across refresh', async () => {
+    vi.mocked(api.readHermesEvents).mockImplementation(async (_thread, _run, callback) => {
+      callback({ event: 'message.delta', run_id: rid, delta: '已读取250/509点', sequence: 1 })
+      callback({
+        event: 'run.failed',
+        run_id: rid,
+        sequence: 2,
+        error_code: 'budget_exhausted:max_llm_tokens',
+        error_message: '模型请求与上下文保守用量预算已达上限，已停止执行。',
+      })
+    })
+    const wrapper = mount(HermesAssistantView)
+    await send(wrapper)
+    expect(wrapper.text()).toContain('budget_exhausted:max_llm_tokens')
+    expect(wrapper.text()).toContain('已读取250/509点')
+    wrapper.unmount()
+    const restored = mount(HermesAssistantView)
+    await flushPromises()
+    expect(restored.text()).toContain('预算已达上限')
+    expect(api.createHermesRun).toHaveBeenCalledTimes(1)
+    restored.unmount()
+  })
   it('handles a presentation request locally and clears targets on a new conversation', async () => {
     localStorage.clear()
     sessionStorage.setItem(key, JSON.stringify({ threadId: tid, messages: [] }))

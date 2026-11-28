@@ -14,6 +14,7 @@ from visualization_runtime.delegation import (
 )
 from visualization_runtime.ledger import ExecutionLedger
 from visualization_runtime.ledger_provider import LedgerProvider
+from visualization_runtime.model_evidence import dataset_rows, snapshot_preview
 from visualization_runtime.providers import ProviderError
 from visualization_runtime.publication import Publisher
 from visualization_runtime.review import ImageReviewer, numeric_summary, preview, temporal_summary
@@ -111,9 +112,11 @@ class VisualizationWorker:
                     {
                         "intent": request.intent,
                         "preferences": request.preferences or {},
-                        "data_preview": preview(snapshot["payload"]),
-                        "full_numeric_summary": numeric_summary(snapshot["payload"]),
-                        "full_temporal_summary": temporal_summary(snapshot["payload"]),
+                        "data_preview": snapshot_preview(snapshot["payload"], preview),
+                        "full_numeric_summary": dataset_rows(numeric_summary(snapshot["payload"])),
+                        "full_temporal_summary": dataset_rows(
+                            temporal_summary(snapshot["payload"])
+                        ),
                         "viewports": list(request.viewports),
                         **model_context(request),
                     }

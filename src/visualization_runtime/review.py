@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from visualization_runtime.contracts import ReviewResult
 from visualization_runtime.ledger_provider import LedgerProvider
+from visualization_runtime.model_evidence import dataset_rows, snapshot_preview
 from visualization_runtime.providers import ProviderError
 from visualization_runtime.snapshots import digest
 from visualization_runtime.store import JobConflict, canonical
@@ -178,9 +179,9 @@ class ImageReviewer:
         evidence = {
             "intent": request.intent,
             "preferences": request.preferences or {},
-            "data_preview": preview(snapshot["payload"]),
-            "full_numeric_summary": numeric_summary(snapshot["payload"]),
-            "full_temporal_summary": temporal_summary(snapshot["payload"]),
+            "data_preview": snapshot_preview(snapshot["payload"], preview),
+            "full_numeric_summary": dataset_rows(numeric_summary(snapshot["payload"])),
+            "full_temporal_summary": dataset_rows(temporal_summary(snapshot["payload"])),
             "render_sha256": digest(render),
             "viewports": list(request.viewports),
         }

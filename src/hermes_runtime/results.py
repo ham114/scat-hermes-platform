@@ -158,6 +158,21 @@ class ToolResultStore:
             raise ValueError("Tool receipt integrity check failed")
         return self.reference(row) | {"result": json.loads(row[5])}
 
+    def for_call(self, scope_key, call_id):
+        """Resolve a unique same-conversation call, including earlier runs."""
+        if not isinstance(scope_key, str) or not _SCOPE.fullmatch(scope_key):
+            raise ResultNotFoundError("Result not found")
+        if not isinstance(call_id, str) or not 1 <= len(call_id) <= 200:
+            raise ResultNotFoundError("Result not found")
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT result_id,run_id FROM tool_results WHERE scope_key=? AND call_id=? AND expires_at>? LIMIT 2",
+                (scope_key, call_id, time.time()),
+            ).fetchall()
+        if len(rows) != 1:
+            raise ResultNotFoundError("Result not found or ambiguous")
+        return self.get(scope_key, rows[0][1], rows[0][0]) | {"run_id": rows[0][1]}
+
     def list(self, scope_key, run_id):
         self._scope(scope_key, run_id)
         with closing(self._connect()) as conn:

@@ -6,6 +6,8 @@ export interface HermesRun {
   partial?: boolean
   interrupted?: boolean
   replayed?: boolean
+  error_code?: string
+  error_message?: string
 }
 
 export interface HermesEvent {
@@ -21,6 +23,8 @@ export interface HermesEvent {
   completed?: boolean
   partial?: boolean
   interrupted?: boolean
+  error_code?: string
+  error_message?: string
 }
 
 export class HermesApiError extends Error {
