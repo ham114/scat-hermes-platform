@@ -43,7 +43,7 @@ def compose_candidate(before, images, root):
             for v in service["volumes"]
             if v["target"] != str(root / "scripts/run_container_service.py")
         ]
-    for role in ("hermes-main", "visualization-worker"):
+    for role in ("actions", "hermes-main", "visualization-worker"):
         service = after["services"][role]
         service.setdefault("environment", {})["SCAT_AUTONOMY_CONFIG"] = policy
         service["environment"]["HERMES_STATE_FILE"] = platform["environment"]["HERMES_STATE_FILE"]

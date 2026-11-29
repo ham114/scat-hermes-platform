@@ -58,13 +58,10 @@ def test_release_preserves_business_security_dns_and_scopes_memory_credentials()
             v["target"].endswith("run_container_service.py")
             for v in after["services"][role]["volumes"]
         )
-    for role in ("hermes-main", "visualization-worker"):
+    for role in ("actions", "hermes-main", "visualization-worker"):
         service = after["services"][role]
         assert service["environment"]["HERMES_STATE_FILE"] == "var/shared/bindings.sqlite"
         assert len(service["volumes"]) == 4
-    assert (
-        after["services"]["actions"]["environment"] == before["services"]["actions"]["environment"]
-    )
     assert not after["services"]["hermes-author"]["volumes"]
 
 
