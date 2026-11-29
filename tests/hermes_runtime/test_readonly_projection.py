@@ -125,8 +125,8 @@ def test_509_points_remain_full_in_snapshot_while_all_model_requests_fit_budget(
         except BudgetExhausted:
             rejected_raw = True
         client.chat.completions.create(messages=messages, max_tokens=64)
-    assert rejected_raw and len(calls) == 11
-    assert budget.snapshot()["charged_tokens"] < limits.max_llm_tokens
+    assert not rejected_raw and len(calls) == 11
+    assert budget.snapshot()["charged_tokens"] < raw_budget.snapshot()["charged_tokens"]
     assert all(c["messages"][0] == messages[0] for c in calls)
     assert "verified_receipt_summary" in calls[-1]["messages"][2]["content"]
     assert "representation" not in json.loads(messages[2]["content"])

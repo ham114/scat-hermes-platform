@@ -56,19 +56,21 @@ async def complete(
     config: ProviderSettings,
     messages: list[dict],
     *,
-    max_tokens=1200,
+    max_tokens=None,
     json_object=False,
     json_schema=None,
     transport=None,
 ) -> Completion:
-    if type(max_tokens) is not int or not 1 <= max_tokens <= 8192:
+    if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 1):
         raise ValueError("invalid_output_limit")
     payload = {
         "model": config.model,
         "messages": messages,
-        "max_tokens": max_tokens,
         "stream": False,
     }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+
     payload.update(request_options(config))
     if json_schema is not None:
         payload["response_format"] = {

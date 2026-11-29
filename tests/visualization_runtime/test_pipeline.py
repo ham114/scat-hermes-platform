@@ -165,7 +165,13 @@ def pipeline(tmp_path):
         calls["code"] += 1
         body = json.loads(request.content)
         return completion(
-            code_sources[min(calls["code"] - 1, len(code_sources) - 1)], body["model"]
+            (
+                json.dumps({"source": code_sources[min(calls["code"] - 1, len(code_sources) - 1)]})
+                if len(body["messages"]) > 1
+                and "shared_context" in json.loads(body["messages"][1]["content"])
+                else code_sources[min(calls["code"] - 1, len(code_sources) - 1)]
+            ),
+            body["model"],
         )
 
     def review(request):
@@ -217,8 +223,12 @@ def test_complete_pipeline_publishes_reviewed_images_and_history_is_readonly(pip
 
 
 def test_independent_review_drives_a_new_code_candidate(pipeline):
-    _, _, _, worker, calls, reports, _, sandbox = pipeline
+    _, _, _, worker, calls, reports, sources, sandbox = pipeline
     reports[:] = [report("revise"), report()]
+    sources[:] = [
+        "export async function render() {}",
+        "export async function render() { /* fixed */ }",
+    ]
     asyncio.run(worker.run_once())
     assert state(pipeline) == "succeeded"
     assert calls == {"code": 2, "review": 2} and sandbox.calls == 2
@@ -256,7 +266,7 @@ def test_revision_limit_is_enforced(pipeline):
     _, _, _, worker, calls, reports, *_ = pipeline
     reports[:] = [report("revise")]
     asyncio.run(worker.run_once())
-    assert state(pipeline) == "failed" and calls == {"code": 2, "review": 2}
+    assert state(pipeline) == "failed" and calls == {"code": 2, "review": 1}
 
 
 @pytest.mark.parametrize("change", ["image", "revoke", "cancel"])
@@ -364,12 +374,18 @@ def test_known_schema_rejection_falls_back_to_strict_local_json_validation(pipel
     assert requests == ["json_schema", "json_object"]
 
 
-def test_revision_policy_is_checked_before_another_paid_generation(pipeline):
-    _, _, _, worker, calls, reports, *_ = pipeline
-    worker.settings.max_revisions = 0
-    reports[:] = [report("revise")]
+def test_revisions_cross_old_cap_until_independent_review_passes(pipeline):
+    app, context, job, worker, calls, reports, sources, sandbox = pipeline
+    reports[:] = [report("revise") for _ in range(7)] + [report()]
+    sources[:] = [
+        "export async function render() { /* candidate " + str(i) + " */ }" for i in range(8)
+    ]
     asyncio.run(worker.run_once())
-    assert state(pipeline) == "failed" and calls == {"code": 1, "review": 1}
+    assert (
+        state(pipeline) == "succeeded" and calls == {"code": 8, "review": 8} and sandbox.calls == 8
+    )
+    with app.jobs.transaction() as db:
+        assert db.execute("SELECT count(*) FROM visualization_attempts").fetchone()[0] == 8
 
 
 def test_single_schema_envelope_is_decoded_without_weakening_review(pipeline):

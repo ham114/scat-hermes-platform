@@ -1,4 +1,4 @@
-"""Atomic daily and lifetime reservations; failed/unknown calls remain charged."""
+"""Persistent model observations; historical budget configuration is read-only metadata."""
 
 import hashlib
 import sqlite3
@@ -80,52 +80,12 @@ class DailyBudget:
         path.chmod(0o600)
 
     def reserve(self, role, raw, maximum):
-        if role not in {"memory", "author", "trial"} or not 1 <= maximum <= 8192:
-            raise ValueError("invalid_budget_role_or_output")
-        units = len(raw) + maximum + 32
-        day = datetime.fromtimestamp(self.clock(), timezone(timedelta(hours=8))).date().isoformat()
-        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            n, used = db.execute(
-                "SELECT count(*),coalesce(sum(reserved),0) FROM model_calls WHERE day=?", (day,)
-            ).fetchone()
-            total, consumed = db.execute(
-                "SELECT count(*),coalesce(sum(reserved),0) FROM model_calls"
-            ).fetchone()
-            if self.campaign is not None:
-                base, maximum_requests, maximum_units, expires = db.execute(
-                    "SELECT base_id,max_requests,max_units,expires_at FROM model_campaigns WHERE id=?",
-                    (self.campaign["id"],),
-                ).fetchone()
-                campaign_count, campaign_units = db.execute(
-                    "SELECT count(*),coalesce(sum(reserved),0) FROM model_calls WHERE id>?", (base,)
-                ).fetchone()
-                if (
-                    self.clock() >= expires
-                    or campaign_count >= maximum_requests
-                    or campaign_units + units > maximum_units
-                ):
-                    raise ValueError("model_campaign_budget_exhausted")
-            if (
-                n >= self.daily_requests
-                or used + units > self.daily_units
-                or self.lifetime_requests is not None
-                and total >= self.lifetime_requests
-                or self.lifetime_units is not None
-                and consumed + units > self.lifetime_units
-            ):
-                raise ValueError("autonomy_model_budget_exhausted")
-            if self.validation_reserve is not None:
-                self.validation_reserve(units, role)
-            return db.execute(
-                "INSERT INTO model_calls(day,role,created,reserved,request_sha,state) "
-                "VALUES(?,?,?,?,?,'reserved')",
-                (day, role, self.clock(), units, hashlib.sha256(raw).hexdigest()),
-            ).lastrowid
+        # Compatibility method name; aggregate gates are retired for all roles.
+        return self.observe(role, raw, maximum, protect_unknown=True)
 
     def observe(self, role, raw, maximum, *, protect_unknown=False):
         """Record a request without daily/lifetime/campaign admission limits."""
-        if role not in {"memory", "author", "trial"} or type(maximum) is not int or maximum < 1:
+        if role not in {"memory", "author", "trial"} or type(maximum) is not int or maximum < 0:
             raise ValueError("invalid_observation")
         day = datetime.fromtimestamp(self.clock(), timezone(timedelta(hours=8))).date().isoformat()
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:

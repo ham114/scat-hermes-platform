@@ -8,13 +8,15 @@ def attach_turn_context(
 ):
     original_run = agent.run_conversation
     original_factory = agent._create_request_openai_client
-    clients = []
     initial_instructions = TurnContextRuntime.instructions(load())
 
     def instrument(client):
-        if any(client is item for item in clients):
-            return client
         create = client.chat.completions.create
+        cursor = create
+        while cursor is not None:
+            if getattr(cursor, "_scat_turn_context", None) is load:
+                return client
+            cursor = getattr(cursor, "__wrapped__", None)
 
         def projected(**kwargs):
             if audit is not None:
@@ -74,8 +76,9 @@ def attach_turn_context(
                 on_projected(agent._scat_context_receipt)
             return create(**outbound)
 
+        projected._scat_turn_context = load
+        projected.__wrapped__ = create
         client.chat.completions.create = projected
-        clients.append(client)
         return client
 
     def factory(**kwargs):

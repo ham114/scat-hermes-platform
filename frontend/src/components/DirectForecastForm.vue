@@ -10,7 +10,6 @@ const batch = ref(''),
   modelId = ref(''),
   points = ref(200),
   horizons = ref('10,30,60'),
-  units = ref(1000000),
   error = ref('')
 const model = computed(() => props.models.find((m) => m.model_id === modelId.value))
 function prepare() {
@@ -48,10 +47,6 @@ function prepare() {
     error.value = '预测时距须从小到大、无重复，并符合模型时距和步长限制。'
     return
   }
-  if (!Number.isInteger(units.value) || units.value < 1 || units.value > 1000000) {
-    error.value = '后台额度只能在1到1000000之间收紧。'
-    return
-  }
   emit(
     'prepare',
     {
@@ -66,7 +61,7 @@ function prepare() {
       min_observed_s: selected.constraints?.min_observed_s ?? 60,
       max_cutoffs_per_flight: 1,
     },
-    { max_llm_tokens: units.value },
+    {},
   )
 }
 </script>
@@ -107,20 +102,6 @@ function prepare() {
             maxlength="100"
             required
         /></label>
-        <details>
-          <summary>后台运行额度</summary>
-          <label
-            >保守计量上限<input
-              v-model.number="units"
-              aria-label="保守计量上限"
-              type="number"
-              min="1"
-              max="1000000"
-              step="1"
-              required
-          /></label>
-          <p>额度只约束本项后台任务，可降低；保守计量单位不是费用。</p>
-        </details>
         <button type="submit" class="secondary-link">准备预测方案</button>
       </fieldset>
       <p v-if="error" role="alert">{{ error }}</p>

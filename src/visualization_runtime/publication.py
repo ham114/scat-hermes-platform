@@ -187,16 +187,6 @@ class Publisher:
                 (task_id,),
             ).fetchone():
                 raise JobConflict("publication_resources_active")
-            from visualization_runtime.delegation import commit_memory
-
-            commit_memory(
-                db,
-                self.jobs,
-                self.preferences() if self.preferences else None,
-                context,
-                current,
-                attempt,
-            )
             db.execute(
                 "INSERT INTO visualization_publications VALUES(?,?,?,?,?,?,?)",
                 (

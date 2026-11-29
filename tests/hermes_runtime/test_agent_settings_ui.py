@@ -96,11 +96,9 @@ def test_manifest_changes_invalidate_request_replay(store):
     ("section", "changes"),
     [
         ("scat-main", {"temperature": 0.3}),
-        ("scat-worker", {"max_turns": 8}),
+        ("scat-worker", {"temperature": 0.4}),
         ("learning", {"enabled": False}),
         ("memory", {"context_chars": 500}),
-        ("proxy", {"daily_requests": 50}),
-        ("policy", {"readonly": {"max_tool_calls": 10}}),
         ("tools", {"scat-main": ["scat_workflows"], "scat-worker": [], "scat-author": []}),
     ],
 )

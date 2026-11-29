@@ -126,7 +126,6 @@ def _run_question(
             "base_url": "https://api.deepseek.com",
         },
         "delegation": {
-            "max_iterations": 7,
             "max_spawn_depth": 1,
             "max_concurrent_children": 2,
             "orchestrator_enabled": False,
@@ -155,7 +154,7 @@ def _run_question(
         policy_sha,
     )
     store = EvidenceStore(load_corpus(config), config, identity, BaselineSearch(config))
-    objects, agents, events, wrapped = [], {}, [], []
+    objects, agents, events = [], {}, []
     reservations = []
     lock = threading.RLock()
     calls = []
@@ -175,9 +174,11 @@ def _run_question(
 
     def instrument(client):
         with lock:
-            if any(client is item for item in wrapped):
-                return client
-            wrapped.append(client)
+            cursor = client.chat.completions.create
+            while cursor is not None:
+                if getattr(cursor, "_scat_rag_observer", None) is budget:
+                    return client
+                cursor = getattr(cursor, "__wrapped__", None)
             client.max_retries = 0
             create = client.chat.completions.create
 
@@ -190,6 +191,8 @@ def _run_question(
                     raise
 
             client.chat.completions.create = budget.wrap_create(batch_budget.wrap_create(measured))
+            client.chat.completions.create._scat_rag_observer = budget
+            client.chat.completions.create.__wrapped__ = create
             return client
 
     def initialize(agent, *args, **kwargs):
@@ -203,7 +206,6 @@ def _run_question(
             kwargs["disabled_toolsets"] = list(
                 dict.fromkeys([*(kwargs.get("disabled_toolsets") or []), "delegation"])
             )
-            kwargs["max_iterations"] = 9
         if role_scoped:
             kwargs["enabled_toolsets"] = [
                 "rag_tools_" + name for name in sorted(allowed) if name != "delegate_task"
@@ -218,14 +220,15 @@ def _run_question(
             skip_context_files=True,
             skip_memory=True,
             skip_background_review=True,
-            run_budget_seconds=config["run_budget"]["wall_seconds"],
+            run_budget_seconds=None,
         )
         original_init(agent, *args, **kwargs)
+        from hermes_runtime.native_unbounded import attach_unbounded
+
+        attach_unbounded(agent)
         if set(agent.valid_tool_names) != allowed:
             raise ValueError("unexpected_native_tool_surface")
         with lock:
-            if ordinal >= (4 if mode == "deep" else 1):
-                raise ValueError("native_agent_count_exceeded")
             objects.append(agent)
             agents[agent.session_id] = {
                 "ordinal": ordinal,
@@ -274,7 +277,7 @@ def _run_question(
                     result = store.search(session, arguments["query"])
                 elif name == "rag_read":
                     result = store.read(session, arguments["evidence_ids"])
-                elif mode == "deep" and ordinal != 3:
+                elif mode == "deep" and ordinal < 3:
                     raise ValueError("only_independent_verifier_may_submit")
                 else:
                     result = store.submit(session, arguments["candidate"])
@@ -293,8 +296,8 @@ def _run_question(
 
     def delegated(arguments, parent_agent=None, **kwargs):
         session = actor(parent_agent)
-        if mode != "deep" or agents[session]["ordinal"] != 0 or len(calls) >= 2:
-            raise ValueError("nested_or_excessive_delegation")
+        if mode != "deep" or agents[session]["ordinal"] != 0:
+            raise ValueError("nested_delegation_forbidden")
         if planning and not store.targets:
             raise ValueError("main_must_plan_before_delegation")
         tasks = arguments.get("tasks") or [
@@ -395,7 +398,6 @@ def _run_question(
             api_mode="chat_completions",
             base_url="https://api.deepseek.com",
             api_key=key,
-            max_iterations=9,
             enabled_toolsets=["real_rag_evidence"] + (["delegation"] if mode == "deep" else []),
             quiet_mode=True,
             session_db=database,
@@ -411,14 +413,6 @@ def _run_question(
             )
             return report
 
-        def interrupt():
-            budget.exhaust("wall_seconds")
-            for agent in objects:
-                agent.interrupt("real_rag_wall_budget")
-
-        timer = threading.Timer(config["run_budget"]["wall_seconds"], interrupt)
-        timer.daemon = True
-        timer.start()
         if mode == "fast":
             prompt = (
                 instructions
@@ -489,7 +483,7 @@ def _run_question(
             and max(intervals[1][0], intervals[2][0]) < min(intervals[1][1], intervals[2][1])
         )
         checks = {
-            "expected_native_sessions": len(agents) == (4 if mode == "deep" else 1),
+            "expected_native_sessions": len(agents) >= (4 if mode == "deep" else 1),
             "children_called_model": all(
                 any(e["event"] == "llm_request" and e.get("session") == s for e in events)
                 for s in children
@@ -497,10 +491,13 @@ def _run_question(
             "children_bound_to_main": all(
                 agents[s]["parent_session"] == main.session_id for s in children
             ),
-            "native_two_then_one": mode == "fast" or [c["count"] for c in calls] == [2, 1],
+            "native_two_then_one": mode == "fast"
+            or bool(calls)
+            and calls[0]["count"] == 2
+            and all(c["count"] == 1 for c in calls[1:]),
             "parallel_research": mode == "fast" or bool(parallel),
             "reviewer_role": agents[answer["reviewer_session"]]["ordinal"]
-            == (3 if mode == "deep" else 0),
+            >= (3 if mode == "deep" else 0),
             "run_budget_ok": budget.snapshot()["exhausted"] is None,
             "batch_budget_ok": batch_budget.snapshot()["exhausted"] is None,
             "planned_targets_checked": not planning

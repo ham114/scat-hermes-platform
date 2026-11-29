@@ -339,11 +339,7 @@ class RagOperation:
                     raise RuntimeError("rag_cancelled_during_launch")
                 while process.poll() is None:
                     state = budget.snapshot()
-                    if (
-                        state["exhausted"]
-                        or state["finished_at"] is not None
-                        or time.time() - state["started_at"] >= budget.limits.wall_seconds
-                    ):
+                    if state["exhausted"] or state["finished_at"] is not None:
                         raise TimeoutError("parent_budget_ended")
                     time.sleep(0.2)
                 if process.returncode:

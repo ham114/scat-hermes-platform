@@ -21,7 +21,6 @@ def main():
     parser.add_argument("--expected-sha256")
     parser.add_argument("--model")
     parser.add_argument("--temperature", type=float)
-    parser.add_argument("--max-turns", type=int)
     args = parser.parse_args()
     from hermes_runtime.native_profiles import initialize, update_settings, verify_native
     from hermes_runtime.profiles import ROLES, metadata, profile_root
@@ -46,7 +45,6 @@ def main():
                 for key, value in {
                     "model": args.model,
                     "temperature": args.temperature,
-                    "max_turns": args.max_turns,
                 }.items()
                 if value is not None
             }

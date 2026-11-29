@@ -1,7 +1,6 @@
-"""Immutable, scope-selected aggregate validation caps across native processes.
+"""Historical validation observations with immutable identity and grant expiry.
 
-Reservations are never refunded, including failed or unknown upstream outcomes.
-Ordinary user scopes are unaffected. Existing per-run limits still apply.
+Cumulative quotas are retired. Explicit validation authorization still expires.
 """
 
 import hashlib
@@ -90,18 +89,10 @@ class ValidationCampaign:
     def reserve(self, scope, run, units):
         if scope not in self.policy["scopes"] or type(units) is not int or units < 1:
             raise ValueError("invalid_validation_reservation")
+        if self.clock() >= self.policy["expires_at"]:
+            raise CampaignExhausted("validation_authorization_expired")
         with sqlite3.connect(self.path, timeout=10) as db:
             db.execute("BEGIN IMMEDIATE")
-            calls, total = db.execute(
-                "SELECT count(*),coalesce(sum(units),0) FROM validation_calls WHERE campaign=?",
-                (self.policy["id"],),
-            ).fetchone()
-            if (
-                self.clock() >= self.policy["expires_at"]
-                or calls >= self.policy["max_calls"]
-                or total + units > self.policy["max_units"]
-            ):
-                raise CampaignExhausted("validation_campaign_exhausted")
             db.execute(
                 "INSERT INTO validation_calls(campaign,scope,run,units,created) VALUES(?,?,?,?,?)",
                 (self.policy["id"], scope, run, units, self.clock()),

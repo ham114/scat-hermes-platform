@@ -22,7 +22,6 @@ from tests.visualization_runtime.test_pipeline import pipeline as _pipeline
 from visualization_runtime.contracts import CreateVisualization, ReviseVisualization
 from visualization_runtime.ledger import ExecutionLedger
 from visualization_runtime.providers import Completion
-from visualization_runtime.store import JobConflict
 
 pipeline = _pipeline
 
@@ -52,9 +51,13 @@ def test_feedback_creates_linked_version_and_preserves_old_artifact(pipeline):
     parent(app, context)
     old = app.publisher.read_file(context, artifact, "desktop.png")
     request = ReviseVisualization(request_id="feedback-1", feedback="改成蓝色，增大字号")
-    second = app.revise(context, artifact, request, parent_run_id="run_fixture")
+    second = app.revise(
+        context, artifact, request, parent_run_id="run_fixture", shared_context=_turn()
+    )
     assert (
-        app.revise(context, artifact, request, parent_run_id="run_fixture")["task_id"]
+        app.revise(context, artifact, request, parent_run_id="run_fixture", shared_context=_turn())[
+            "task_id"
+        ]
         == second["task_id"]
     )
     assert second["request"].snapshot_id == job["request"].snapshot_id
@@ -70,72 +73,46 @@ def test_feedback_creates_linked_version_and_preserves_old_artifact(pipeline):
     assert calls == {"code": 2, "review": 2}  # History calls no model.
 
 
-def test_parent_tokens_and_calls_shared_idempotently_and_atomically(pipeline):
+def test_parent_completion_and_usage_do_not_gate_independent_children(pipeline):
     app, context, job, *_ = pipeline
-    path = parent(app, context, calls=2, tokens=60000)
+    path = parent(app, context, calls=1, tokens=1)
+    observer = RunBudget(
+        path, context.scope_key, "run_fixture", Budget(max_turns=1, max_llm_tokens=1), "frozen"
+    )
     request = job["request"]
-
-    def admit(index):
-        try:
-            return app.jobs.create(
-                context, "parallel-" + str(index), request, parent=(path, "run_fixture")
-            )
-        except JobConflict:
-            return None
-
     with ThreadPoolExecutor(2) as pool:
-        rows = list(pool.map(admit, range(2)))
-    admitted = next(r for r in rows if r)
-    assert sum(r is not None for r in rows) == 1
+        rows = list(
+            pool.map(
+                lambda i: app.jobs.create(
+                    context, "parallel-" + str(i), request, parent=(path, "run_fixture")
+                ),
+                range(2),
+            )
+        )
+    assert len({row["task_id"] for row in rows}) == 2
     assert (
-        app.jobs.create(context, admitted["request_id"], request, parent=(path, "run_fixture"))[
+        app.jobs.create(context, rows[0]["request_id"], request, parent=(path, "run_fixture"))[
             "task_id"
         ]
-        == admitted["task_id"]
+        == rows[0]["task_id"]
     )
-    # Remove the preexisting maintenance job so the admitted child claims next.
+    observer.finish()
     app.jobs.cancel(context, job["task_id"])
-    claimed = app.jobs.claim("worker")
+    child = app.jobs.claim("worker")
     ledger = ExecutionLedger(app.jobs)
-    for index in range(2):
-        row = ledger.reserve_call(
-            claimed["task_id"],
-            "worker",
-            claimed["generation"],
-            call_key="call-" + str(index),
-            role="code",
-            fingerprint=str(index) * 64,
-            tokens=100,
-        )
-        assert (
-            ledger.reserve_call(
-                claimed["task_id"],
-                "worker",
-                claimed["generation"],
-                call_key="call-" + str(index),
-                role="code",
-                fingerprint=str(index) * 64,
-                tokens=100,
-            )["call_id"]
-            == row["call_id"]
-        )
-    with pytest.raises(JobConflict, match="parent_budget_exceeded"):
+    for i in range(35):
         ledger.reserve_call(
-            claimed["task_id"],
+            child["task_id"],
             "worker",
-            claimed["generation"],
-            call_key="third",
-            role="review",
-            fingerprint="f" * 64,
-            tokens=100,
+            child["generation"],
+            call_key="call-" + str(i),
+            role="code",
+            fingerprint="a" * 64,
+            tokens=2000001,
         )
-    with sqlite3.connect(path) as db:
-        assert db.execute(
-            "SELECT charged_tokens,llm_calls,provider_input_tokens FROM skill_run_budgets"
-        ).fetchone() == (60000, 2, 0)
-    app.jobs.cancel(context, claimed["task_id"])
-    with sqlite3.connect(path) as db:
-        assert db.execute("SELECT charged_tokens FROM skill_run_budgets").fetchone()[0] == 60000
+    assert observer.snapshot()["charged_tokens"] == observer.snapshot()["llm_calls"] == 0
+    app.jobs.cancel(context, child["task_id"])
+    assert observer.snapshot()["charged_tokens"] == 0
 
 
 def test_api_scopes_files_revision_cancel_disabled_and_revocation(pipeline):
@@ -290,11 +267,11 @@ def test_provider_overrun_is_preserved_in_parent_budget(pipeline):
             usage={"prompt_tokens": 60000, "completion_tokens": 1000, "total_tokens": 61000},
         ),
     )
-    assert app.view(context, row["task_id"]).state == "needs_reconciliation"
+    assert app.view(context, row["task_id"]).state == "running"
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT charged_tokens,exhausted FROM skill_run_budgets").fetchone() == (
-            61000,
-            "visualization_provider_overrun",
+            0,
+            None,
         )
 
 
@@ -348,7 +325,9 @@ def test_model_artifact_sources_keep_their_business_run_identity(pipeline):
         intent="绘制模型误差",
         data_refs=[{k: v for k, v in model.items() if k != "operation"}],
     )
-    job = asyncio.run(app.create(context, body, parent_run_id="run_fixture"))
+    job = asyncio.run(
+        app.create(context, body, parent_run_id="run_fixture", shared_context=_turn())
+    )
     assert (
         app.require_snapshot(context, job["task_id"])["payload"]["datasets"][0]["reference"][
             "run_id"
@@ -378,4 +357,23 @@ def test_history_read_does_not_require_provider_credentials(pipeline):
         request_id="no-credentials", intent="draw", data_refs=[refs[0]["reference"]]
     )
     with pytest.raises(ConfigurationError, match="missing_configuration"):
-        asyncio.run(reader.create(context, body, parent_run_id="run_fixture"))
+        asyncio.run(
+            reader.create(context, body, parent_run_id="run_fixture", shared_context=_turn())
+        )
+
+
+def _turn():
+    return {
+        "schema_version": 2,
+        "context_id": "fixture-context",
+        "revision": 1,
+        "user_event_id": "fixture-user-input",
+        "user_message": "绘制当前授权数据",
+        "recent_events": [],
+        "memory": {
+            "enabled": False,
+            "fence": {"epoch": 0, "revision": 0, "enabled": False},
+            "honcho": {},
+        },
+        "target": {},
+    }

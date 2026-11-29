@@ -1,4 +1,4 @@
-"""Optional aggregate QA reservation for model relay calls; baseline caps remain active."""
+"""Compatibility observations for an explicitly selected validation authorization."""
 
 import json
 import os
@@ -29,7 +29,7 @@ def validation_reserver(root):
             raise ValueError("proxy_validation_scope_not_selected")
         try:
             campaign.reserve(descriptor["scope"], "proxy_" + role + "_" + uuid4().hex, units)
-        except CampaignExhausted:
-            raise ValueError("validation_campaign_exhausted") from None
+        except CampaignExhausted as error:
+            raise ValueError(str(error)) from None
 
     return reserve

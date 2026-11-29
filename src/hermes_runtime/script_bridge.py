@@ -134,7 +134,6 @@ class ScriptBridge:
                     metadata=metadata,
                     dispatch=dispatch,
                     check=check,
-                    deadline=budget.snapshot()["started_at"] + budget.limits.wall_seconds,
                 ),
                 ensure_ascii=False,
             )

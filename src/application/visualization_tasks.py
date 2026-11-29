@@ -35,9 +35,7 @@ class VisualizationTasks:
             raise JobConflict("autonomous_visualization_disabled")
         if self.admission_check:
             self.admission_check()
-        if self.parent_budget_path is None or not parent_run_id:
-            raise JobConflict("visualization_parent_budget_unavailable")
-        return self.parent_budget_path, parent_run_id
+        return None  # Identity/permission is checked by the run-bound bridge.
 
     async def sources(self, context, registry):
         import asyncio
@@ -114,60 +112,7 @@ class VisualizationTasks:
                 ),
                 context_setup=freeze_task(shared_context, body.intent),
             )
-        from visualization_runtime.preferences import extract
-
-        parent = self._admission(parent_run_id)
-        raw_user = user_message if user_message is not None else body.intent
-        local = {} if self.semantic_preferences or self.delegation_enabled else extract(body.intent)
-        from visualization_runtime.delegation import snapshot_setup
-
-        return await self.prepare(
-            context,
-            body.request_id,
-            intent=body.intent,
-            references=body.data_refs,
-            preferences_sha256=digest(local),
-            preferences=local,
-            parent=parent,
-            admission_sha=digest(
-                {
-                    "body": body.model_dump(
-                        mode="json", exclude={"memory_epoch", "memory_revision"}
-                    ),
-                    "user_message": raw_user,
-                }
-                if self.delegation_enabled
-                else body.model_dump(mode="json", exclude={"memory_epoch", "memory_revision"})
-            ),
-            preference_options={
-                "local": local,
-                "text": raw_user if learn and not self.delegation_enabled else None,
-                "token": self._memory_token(body),
-                "request_id": body.request_id,
-                "semantic": self.semantic_preferences and not self.delegation_enabled,
-                "input_text": raw_user if not self.delegation_enabled else None,
-            },
-            context_setup=snapshot_setup(
-                self.jobs,
-                context,
-                body.request_id,
-                user_message=raw_user,
-                conversation=conversation,
-                source_turn_id=source_turn_id,
-                learn=learn,
-                token=self._memory_token(body),
-            )
-            if self.delegation_enabled
-            else None,
-        )
-
-    @staticmethod
-    def _memory_token(body):
-        return (
-            {"epoch": body.memory_epoch, "revision": body.memory_revision}
-            if body.memory_epoch is not None and body.memory_revision is not None
-            else None
-        )
+        raise JobConflict("shared_user_context_required")
 
     def revise(
         self,
@@ -213,94 +158,7 @@ class VisualizationTasks:
                 ),
                 context_setup=freeze_task(shared_context, body.feedback, target=artifact_id),
             )
-        import json
-
-        from visualization_runtime.preferences import extract, setup, task_type
-
-        parent = self._admission(parent_run_id)
-        manifest = self.publisher.get(context, artifact_id)
-        original = self.jobs.get(context, manifest["task_id"])["request"]
-        snapshot = self.snapshots.load(context, original.snapshot_id, original.snapshot_sha256)
-        with self.jobs.transaction() as db:
-            binding = db.execute(
-                "SELECT local_json FROM visualization_preference_bindings WHERE task_id=?",
-                (manifest["task_id"],),
-            ).fetchone()
-        local = (json.loads(binding[0]) if binding else extract(original.intent)) | (
-            {} if self.semantic_preferences else extract(body.feedback)
-        )
-        if self.delegation_enabled:
-            local = {}
-        raw_user = user_message if user_message is not None else body.feedback
-        intent = (
-            body.feedback
-            if self.delegation_enabled
-            else original.intent + "\n用户本次修改要求：" + body.feedback
-        )
-        if len(intent) > 8000:
-            raise JobConflict("visualization_revision_intent_too_long")
-        request = original.model_copy(
-            update={
-                "intent": intent,
-                "parent_artifact_id": artifact_id,
-                "parent_version": manifest["version"],
-                "preferences": local,
-                "preferences_sha256": digest(local),
-                "preferences_round": 0,
-            }
-        )
-        preference_setup = (
-            setup(
-                self.preferences,
-                context,
-                local,
-                task_type(snapshot),
-                text=raw_user if learn and not self.delegation_enabled else None,
-                token=self._memory_token(body),
-                source=artifact_id,
-                request_id=body.request_id,
-                semantic=self.semantic_preferences and not self.delegation_enabled,
-                input_text=raw_user if not self.delegation_enabled else None,
-                reference_source=self.publisher.read_file(
-                    context, artifact_id, "source.js"
-                ).decode()
-                if self.semantic_preferences
-                else None,
-            )
-            if self.preferences
-            else None
-        )
-        from visualization_runtime.delegation import snapshot_setup
-
-        return self.jobs.create(
-            context,
-            body.request_id,
-            request,
-            parent=parent,
-            admission_sha=digest(
-                {
-                    "body": body.model_dump(
-                        mode="json", exclude={"memory_epoch", "memory_revision", "artifact_id"}
-                    ),
-                    "artifact": artifact_id,
-                    **({"user_message": raw_user} if self.delegation_enabled else {}),
-                }
-            ),
-            preference_setup=preference_setup,
-            context_setup=snapshot_setup(
-                self.jobs,
-                context,
-                body.request_id,
-                user_message=raw_user,
-                conversation=conversation,
-                source_turn_id=source_turn_id,
-                learn=learn,
-                token=self._memory_token(body),
-                target=artifact_id,
-            )
-            if self.delegation_enabled
-            else None,
-        )
+        raise JobConflict("shared_user_context_required")
 
     def view(self, context, task_id):
         job = self.jobs.get(context, task_id)
@@ -314,25 +172,24 @@ class VisualizationTasks:
                 (task_id,),
             ).fetchone()
             delegated_memory = db.execute(
-                "SELECT outcome FROM visualization_delegation_memory WHERE task_id=?", (task_id,)
+                "SELECT outcome,events,events_sha FROM visualization_delegation_memory WHERE task_id=?",
+                (task_id,),
             ).fetchone()
         from visualization_runtime.delegation import model_context
         from visualization_runtime.render_diagnostics import failure_message
 
         packet = model_context(request)
         outcome = None
-        if request.delegation:
-            outcome = (
-                delegated_memory[0]
-                if delegated_memory
-                else "pending"
-                if job["state"] in {"queued", "running"}
-                else "failed"
-            )
+        if delegated_memory:
+            import json
+
+            if digest(json.loads(delegated_memory[1])) != delegated_memory[2]:
+                raise JobConflict("legacy_memory_receipt_integrity_failed")
+            outcome = delegated_memory[0]
+        elif request.delegation:
+            outcome = "not_requested"  # The old writer is retired, no future save is pending.
         elif memory:
-            outcome = memory["outcome"] or (
-                "pending" if job["state"] in {"queued", "running"} else "failed"
-            )
+            outcome = memory["outcome"] or "unconfirmed"
         return VisualizationTaskView(
             task_id=task_id,
             state=job["state"],
@@ -428,20 +285,12 @@ class VisualizationTasks:
             preferences_sha256=preferences_sha256,
             preferences=preferences,
         )
-        from visualization_runtime.preferences import setup, task_type
-
-        preference_setup = (
-            setup(self.preferences, context, kind=task_type(snapshot), **preference_options)
-            if self.preferences and preference_options is not None
-            else None
-        )
         return self.jobs.create(
             context,
             request_id,
             request,
             parent=parent,
             admission_sha=admission_sha,
-            preference_setup=preference_setup,
             context_setup=context_setup,
         )
 
@@ -485,10 +334,8 @@ def create_visualization_tasks(
         task_state, workspace_root=root, limits=settings.execution_limits()
     )
     snapshots = SnapshotStore(jobs, root / settings.artifact_root, workspace_root=root)
-    if preferences is None and not honcho_context:
-        from visualization_runtime.preferences import configured
-
-        preferences = configured(root)
+    if preferences is not None or not honcho_context:
+        raise ConfigurationError("chart_preferences_writer_retired")
     return VisualizationTasks(
         jobs,
         snapshots,

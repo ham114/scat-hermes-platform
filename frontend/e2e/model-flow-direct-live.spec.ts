@@ -62,8 +62,7 @@ test('direct browser parameters, server validation, page approval, native GPU/ev
   await form.getByLabel('预测模型', { exact: true }).selectOption('scat-gbar-v23')
   await form.getByLabel('最后观测点数', { exact: true }).fill('200')
   await form.getByLabel('未来时距（秒）', { exact: true }).fill('10,30,60')
-  await form.getByText('后台运行额度', { exact: true }).click()
-  await form.getByLabel('保守计量上限', { exact: true }).fill('430041')
+  await expect(form.getByLabel('保守计量上限', { exact: true })).toHaveCount(0)
   const prepared = page.waitForResponse(
     (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/workflow-tasks'),
   )
@@ -89,7 +88,7 @@ test('direct browser parameters, server validation, page approval, native GPU/ev
   expect(proposal.models[0].model).toBe('scat-gbar-v23')
   expect(proposal.models[0].version).toBe('23')
   expect(task.workflow.prediction_contract.windows[0].point_count).toBe(200)
-  expect(task.skill_job.budget.max_llm_tokens).toBe(430041)
+  expect(task.skill_job.budget.max_llm_tokens).toBeNull()
   expect(task.skill_job.includes_parent_planning_usage).toBe(false)
   const card = page.locator('.task-card').filter({ hasText: task.task_id })
   await expect(card.getByText('scat-gbar-v23:23', { exact: false })).toBeVisible()

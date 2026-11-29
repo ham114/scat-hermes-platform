@@ -54,11 +54,6 @@ async def run(args, plan):
         update={
             "enabled": True,
             "sandbox_image": args.image,
-            "max_revisions": 2,
-            "max_provider_requests": 10,
-            "max_total_tokens": 60000,
-            "daily_provider_requests": 80,
-            "daily_tokens": 400000,
         }
     )
     settings.provider("code")
@@ -78,23 +73,6 @@ async def run(args, plan):
     launcher = RenderLauncher(jobs, snapshots, sandbox)
     worker = VisualizationWorker(app, launcher, settings)
     prior_usage = prior_campaign_usage(ROOT, args.prior_run, plan, current_run=args.run_id)
-    original_reserve = worker.ledger.reserve_call
-
-    def bounded_reserve(*call_args, **call_kwargs):
-        from visualization_runtime.ledger import BudgetExceeded
-
-        with jobs.transaction() as db:
-            usage = db.execute(
-                "SELECT count(*),COALESCE(sum(charged_tokens),0) FROM visualization_provider_calls WHERE call_key!='fixture-seed' AND state!='aborted'"
-            ).fetchone()
-        if (
-            prior_usage[0] + usage[0] >= 80
-            or prior_usage[1] + usage[1] + call_kwargs["tokens"] > 400000
-        ):
-            raise BudgetExceeded("acceptance_combined_budget_exceeded")
-        return original_reserve(*call_args, **call_kwargs)
-
-    worker.ledger.reserve_call = bounded_reserve
     context = ExecutionContext("p6-acceptance", args.run_id)
     track = (
         json.loads(confined_path(ROOT, Path(args.track)).read_text(encoding="utf-8"))
@@ -123,7 +101,7 @@ async def run(args, plan):
         if report.get("candidate") != candidate:
             raise ValueError("acceptance_candidate_changed")
         if report.get("prior_run") != args.prior_run:
-            raise ValueError("acceptance_budget_parent_changed")
+            raise ValueError("acceptance_prior_run_changed")
     (output / "frozen-plan.json").write_text(
         json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -158,21 +136,14 @@ async def run(args, plan):
         else:
             references = [fixtures.add(context, case["id"], payload)]
         preferences = case.get("preferences", {})
-        original_limits = jobs.limits
-        if case.get("expected_first") == "not_pass":
-            # This probe tests first-review interception, not repair convergence.
-            jobs.limits = original_limits.model_copy(update={"max_revisions": 0})
-        try:
-            job = await app.prepare(
-                context,
-                case["id"],
-                intent=case["intent"],
-                references=references,
-                preferences_sha256=digest(preferences),
-                preferences=preferences,
-            )
-        finally:
-            jobs.limits = original_limits
+        job = await app.prepare(
+            context,
+            case["id"],
+            intent=case["intent"],
+            references=references,
+            preferences_sha256=digest(preferences),
+            preferences=preferences,
+        )
         job = jobs.get(context, job["task_id"])
         if job["state"] == "needs_reconciliation":
             ExecutionLedger(jobs).reconcile(

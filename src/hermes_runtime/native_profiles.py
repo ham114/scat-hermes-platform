@@ -213,7 +213,7 @@ def update_settings(root, name, changes, expected, base=None):
             raise ProfileError("profile_runtime_already_active") from None
         if digest((home / "config.yaml").read_bytes()) != expected:
             raise ProfileError("profile_configuration_conflict")
-        if set(changes) - {"model", "temperature", "max_turns"}:
+        if set(changes) - {"model", "temperature"}:
             raise ProfileError("profile_setting_not_editable")
         config = yaml_load((home / "config.yaml").read_text())
         selected = settings(root, name, base=base)

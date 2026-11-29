@@ -56,18 +56,17 @@ def validate_settings(config):
     ):
         raise ProfileError("unsupported_profile_model")
     if (
-        set(agent) != {"temperature", "max_turns"}
+        set(agent) - {"temperature", "max_turns"}
+        or "temperature" not in agent
         or type(agent["temperature"]) not in {int, float}
         or not 0 <= agent["temperature"] <= 2
-        or type(agent["max_turns"]) is not int
-        or not 1 <= agent["max_turns"] <= 48
     ):
         raise ProfileError("invalid_profile_generation")
     if set(memory) != {"memory_enabled", "user_profile_enabled"} or any(
         type(value) is not bool for value in memory.values()
     ):
         raise ProfileError("invalid_profile_memory")
-    return config
+    return config | {"agent": {"temperature": agent["temperature"]}}
 
 
 def settings(root, name, *, base=None, template=False):
@@ -86,7 +85,7 @@ def settings(root, name, *, base=None, template=False):
         raise ProfileError("invalid_profile_settings")
     selected = {
         "model": data.get("model"),
-        "agent": {k: data.get("agent", {}).get(k) for k in ("temperature", "max_turns")},
+        "agent": {k: data.get("agent", {}).get(k) for k in ("temperature",)},
         "memory": data.get("memory"),
     }
     return validate_settings(selected)
@@ -126,9 +125,7 @@ def runtime_settings(root, name, *, base=None):
 
 def apply_settings(config, specification, budget=None):
     config["model"] = dict(specification["model"])
-    config["agent"]["max_turns"] = min(
-        specification["agent"]["max_turns"], budget.max_turns if budget else 48
-    )
+    config["agent"].pop("max_turns", None)
     config["agent"]["temperature"] = specification["agent"]["temperature"]
     config["memory"] = dict(specification["memory"])
     return config

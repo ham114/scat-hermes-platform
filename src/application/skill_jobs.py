@@ -14,7 +14,7 @@ from application.model_steps import OPERATIONS, ModelSteps, implementation_snaps
 from application.skill_cpu_backend import DurableCPUPackage, process_start, request_stop
 from application.skill_job_store import SkillJobStore
 from application.task_store import TaskConflict, canonical, digest
-from hermes_runtime.job_budget import ensure_account, import_parent, revise
+from hermes_runtime.job_budget import ensure_account, import_parent
 from hermes_runtime.release_store import planning_release, resolve_release
 from hermes_runtime.skill_policy import load_policy
 from scat_model_runtime import (
@@ -44,6 +44,8 @@ SOURCES = (
     "src/hermes_runtime/validation_campaign.py",
     "src/hermes_runtime/job_context.py",
     "src/hermes_runtime/native_budget.py",
+    "src/hermes_runtime/native_unbounded.py",
+    "services/hermes/observation.lock.json",
     "src/hermes_runtime/skill_guard.py",
     "src/hermes_runtime/script_language.py",
     "src/hermes_runtime/script_resources.py",
@@ -278,7 +280,7 @@ class SkillJobs:
                 "input_sha256": snap["input_sha256"],
                 "bundle_sha256": snap["bundle_sha256"],
                 "expires": snap["expires"],
-                "includes_parent_planning_usage": bool(snap["parent_budget"]),
+                "includes_parent_planning_usage": False,
             }
         with closing(self.store.tasks.connect()) as db:
             steps = []
@@ -350,13 +352,7 @@ class SkillJobs:
                 "SELECT * FROM skill_run_budgets WHERE scope=? AND run_id=?",
                 (row["scope"], row["run_id"]),
             ).fetchone()
-            if (
-                budget is None
-                or budget["exhausted"]
-                or budget["finished_at"] is not None
-                or self.store.clock() - budget["started_at"]
-                >= json.loads(budget["limits_json"])["wall_seconds"]
-            ):
+            if budget is None or budget["exhausted"] or budget["finished_at"] is not None:
                 raise StepError("job_budget_exhausted")
 
         artifacts = ModelStepStore(self.store.path, workspace_root=self.root, fence=fence)
@@ -460,14 +456,6 @@ class SkillJobs:
                         "UPDATE model_step_receipts SET state='prepared',error=NULL WHERE scope=? AND run=? AND step_key=?",
                         (row["scope"], row["run_id"], step["step_key"]),
                     )
-        if target == "queued":
-            budget = ensure_account(self.store, row).snapshot()
-            limits = json.loads(budget["limits_json"])
-            if (
-                budget["exhausted"]
-                or self.store.clock() - budget["started_at"] >= limits["wall_seconds"]
-            ):
-                target = "paused"
         self.store.state(
             context.scope_key,
             task_id,
@@ -480,17 +468,8 @@ class SkillJobs:
         return self.store.get(context.scope_key, task_id)
 
     def revise_budget(self, context, task_id, limits):
-        row = self.store.get(context.scope_key, task_id)
-        policy = load_policy(self.root)
-        frozen = row["snapshot"]["skills"]["budget_ceiling"]
-        ceiling = policy.background_ceiling.model_copy(
-            update={
-                key: min(getattr(policy.background_ceiling, key), frozen[key])
-                for key in ["max_turns", "max_llm_tokens", "max_tool_calls", "wall_seconds"]
-            }
-        )
-        revise(self.store, row, limits, ceiling.model_dump())
-        return self.reconcile(context, task_id, resume=True)
+        # Historical paused jobs remain reviewable; budgets can no longer be edited.
+        raise TaskConflict("cumulative_limits_retired")
 
     def read_result(self, context, task_id):
         row = self.store.get(context.scope_key, task_id)

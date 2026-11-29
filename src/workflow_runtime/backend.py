@@ -192,12 +192,7 @@ def execute(root, state, identity, generation):
             "SELECT * FROM skill_run_budgets WHERE scope=? AND run_id=?",
             (row["scope"], row["run_id"]),
         ).fetchone()
-        if (
-            budget is None
-            or budget["exhausted"]
-            or jobs.clock() - budget["started_at"]
-            >= json.loads(budget["limits_json"])["wall_seconds"]
-        ):
+        if budget is None or budget["exhausted"]:
             raise TaskConflict("Workflow budget exhausted")
         db.execute(
             "UPDATE skill_backend_executions SET state='running',pid=?,process_start=?,started=?,calls=calls+1 WHERE id=? AND state='prepared'",
@@ -242,8 +237,6 @@ def execute(root, state, identity, generation):
                         account is None
                         or account["exhausted"]
                         or account["finished_at"] is not None
-                        or jobs.clock() - account["started_at"]
-                        >= json.loads(account["limits_json"])["wall_seconds"]
                     ):
                         raise BackendError("gpu_job_budget_exhausted")
 

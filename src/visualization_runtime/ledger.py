@@ -1,4 +1,4 @@
-"""Durable provider reservations, candidate code and verified resource recovery."""
+"""Durable provider observations, candidate code and verified resource recovery."""
 
 import hashlib
 import json
@@ -37,20 +37,8 @@ class ExecutionLedger:
         self.jobs = jobs
 
     def _budget(self, db, job):
-        row = db.execute(
-            "SELECT * FROM visualization_job_budgets WHERE task_id=?", (job["task_id"],)
-        ).fetchone()
-        if row is None or self.jobs.clock() >= min(
-            row["deadline"], job["created"] + self.jobs.limits.wall_seconds
-        ):
-            raise BudgetExceeded("visualization_deadline_exceeded")
-        frozen = ExecutionLimits.model_validate_json(row["limits_json"])
-        return ExecutionLimits(
-            **{
-                key: min(value, getattr(self.jobs.limits, key))
-                for key, value in frozen.model_dump().items()
-            }
-        )
+        # Legacy snapshot is retained for audit, not cumulative admission.
+        return ExecutionLimits()
 
     def reserve_call(self, task_id, worker, generation, *, call_key, role, fingerprint, tokens):
         _key(call_key)
@@ -63,7 +51,7 @@ class ExecutionLedger:
             from visualization_runtime.preferences import assert_current
 
             assert_current(db, self.jobs, job)
-            limits = self._budget(db, job)
+            self._budget(db, job)
             old = db.execute(
                 "SELECT * FROM visualization_provider_calls WHERE task_id=? AND call_key=?",
                 (task_id, call_key),
@@ -72,25 +60,8 @@ class ExecutionLedger:
                 if old["fingerprint"] != fingerprint or old["role"] != role:
                     raise JobConflict("provider_call_key_conflict")
                 return dict(old)
-            count, charged = db.execute(
-                "SELECT count(*),COALESCE(sum(charged_tokens),0) "
-                "FROM visualization_provider_calls WHERE task_id=? AND state!='aborted'",
-                (task_id,),
-            ).fetchone()
-            if count >= limits.max_provider_requests or charged + tokens > limits.max_total_tokens:
-                raise BudgetExceeded("visualization_task_budget_exceeded")
             now = self.jobs.clock()
             day = datetime.fromtimestamp(now, UTC).date().isoformat()
-            daily_count, daily_tokens = db.execute(
-                "SELECT count(*),COALESCE(sum(c.charged_tokens),0) FROM visualization_provider_calls c "
-                "JOIN visualization_jobs j USING(task_id) WHERE j.owner=? AND c.day=? AND c.state!='aborted'",
-                (job["owner"], day),
-            ).fetchone()
-            if (
-                daily_count >= limits.daily_provider_requests
-                or daily_tokens + tokens > limits.daily_tokens
-            ):
-                raise BudgetExceeded("visualization_daily_budget_exceeded")
             identity = uuid4().hex
             from visualization_runtime.parent_budget import reserve_request
 
@@ -122,7 +93,7 @@ class ExecutionLedger:
             from visualization_runtime.preferences import assert_current
 
             assert_current(db, self.jobs, job)
-            limits = self._budget(db, job)
+            self._budget(db, job)
             changed = db.execute(
                 "UPDATE visualization_provider_calls SET state='sending' WHERE call_id=? "
                 "AND task_id=? AND generation=? AND state='reserved'",
@@ -130,10 +101,7 @@ class ExecutionLedger:
             ).rowcount
             if changed != 1:
                 raise JobConflict("provider_call_not_sendable")
-            deadline = db.execute(
-                "SELECT deadline FROM visualization_job_budgets WHERE task_id=?", (task_id,)
-            ).fetchone()[0]
-            return min(deadline, job["created"] + limits.wall_seconds) - self.jobs.clock()
+            return None  # Only the provider's single-request timeout applies.
 
     def finish_call(
         self,
@@ -183,17 +151,7 @@ class ExecutionLedger:
                     call_id,
                 ),
             )
-            if actual is not None and actual > row["reserved_tokens"]:
-                from visualization_runtime.parent_budget import account_overrun
-
-                account_overrun(db, self.jobs, task_id)
-                db.execute(
-                    "UPDATE visualization_jobs SET state='needs_reconciliation',"
-                    "error_code='provider_reservation_overrun',updated=? WHERE task_id=?",
-                    (self.jobs.clock(), task_id),
-                )
-                fence_pending_calls(db, task_id, self.jobs.clock())
-            elif unknown:
+            if unknown:
                 db.execute(
                     "UPDATE visualization_jobs SET state='needs_reconciliation',"
                     "error_code='provider_outcome_unknown',updated=? WHERE task_id=?",
@@ -219,7 +177,7 @@ class ExecutionLedger:
         sha = hashlib.sha256(source.encode()).hexdigest()
         with self.jobs.transaction() as db:
             job = self.jobs._fence(db, task_id, worker, generation)
-            limits = self._budget(db, job)
+            self._budget(db, job)
             old = db.execute(
                 "SELECT * FROM visualization_attempts WHERE task_id=? AND step_key=?",
                 (task_id, step_key),
@@ -254,8 +212,6 @@ class ExecutionLedger:
             ordinal = db.execute(
                 "SELECT count(*) FROM visualization_attempts WHERE task_id=?", (task_id,)
             ).fetchone()[0]
-            if ordinal > limits.max_revisions:
-                raise BudgetExceeded("visualization_revision_budget_exceeded")
             identity = uuid4().hex
             db.execute(
                 "INSERT INTO visualization_attempts VALUES(?,?,?,?,?,?,?,?,?)",
@@ -403,11 +359,6 @@ class ExecutionLedger:
                 state, error = "failed", current["error_code"]
             elif current["phase"] == "publishing":
                 raise JobConflict("visualization_publication_requires_verification")
-            else:
-                try:
-                    self._budget(db, current)
-                except BudgetExceeded:
-                    state, error = "failed", "visualization_deadline_exceeded"
             db.execute(
                 "UPDATE visualization_jobs SET state=?,resume_phase=?,worker=NULL,lease_until=NULL,"
                 "generation=generation+1,error_code=?,updated=? WHERE task_id=?",

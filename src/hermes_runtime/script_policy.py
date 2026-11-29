@@ -9,13 +9,11 @@ from hermes_runtime.skills import checked_path
 
 
 class ScriptPolicy(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
     version: int = Field(default=1, ge=1, le=1)
     enabled: bool = True
-    max_runs_per_run: int = Field(default=4, ge=1, le=16)
     max_steps: int = Field(default=2000, ge=1, le=10000)
     max_iterations: int = Field(default=64, ge=1, le=256)
-    max_tool_calls: int = Field(default=12, ge=1, le=32)
     wall_seconds: int = Field(default=120, ge=1, le=300)
     cpu_seconds: int = Field(default=2, ge=1, le=10)
     memory_mb: int = Field(default=256, ge=64, le=512)

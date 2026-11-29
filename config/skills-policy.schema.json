@@ -2,39 +2,59 @@
   "$defs": {
     "Budget": {
       "additionalProperties": false,
+      "description": "Compatibility envelope for old snapshots; all cumulative controls retired.",
       "properties": {
         "max_turns": {
-          "default": 16,
-          "exclusiveMinimum": 0,
-          "maximum": 10000000,
-          "title": "Max Turns",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Turns"
         },
         "max_llm_tokens": {
-          "default": 1000000,
-          "exclusiveMinimum": 0,
-          "maximum": 10000000,
-          "title": "Max Llm Tokens",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Llm Tokens"
         },
         "max_tool_calls": {
-          "default": 32,
-          "exclusiveMinimum": 0,
-          "maximum": 10000000,
-          "title": "Max Tool Calls",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Tool Calls"
         },
         "wall_seconds": {
-          "default": 240,
-          "exclusiveMinimum": 0,
-          "maximum": 10000000,
-          "title": "Wall Seconds",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wall Seconds"
         },
         "max_cost": {
           "anyOf": [
             {
-              "exclusiveMinimum": 0,
               "type": "number"
             },
             {

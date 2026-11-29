@@ -76,48 +76,23 @@ class VisualizationWorker:
         return dict(row) if row else None, feedback
 
     async def execute(self, claimed, worker):
-        for _ in range(8):
-            try:
-                return await self._execute(claimed, worker)
-            except JobConflict as error:
-                if str(error) != "visualization_preferences_changed":
-                    raise
-        raise JobConflict("visualization_preferences_unstable")
+        return await self._execute(claimed, worker)
 
     async def _execute(self, claimed, worker):
-        from visualization_runtime.preferences import refresh
-
         jobs, task_id, generation = self.app.jobs, claimed["task_id"], claimed["generation"]
         context = ExecutionContext(claimed["owner"], claimed["thread"])
         while True:
             current_request = jobs.get(context, task_id)["request"]
             validate_context(self.app.snapshots.workspace_root, context, current_request)
-            if current_request.shared_context is None:
-                refresh(self.app, context, task_id, worker, generation)
-            from visualization_runtime.preference_extraction import resolve
-
-            if current_request.delegation is None and current_request.shared_context is None:
-                await resolve(self, context, task_id, worker, generation)
             job = jobs.get(context, task_id)
             if job["state"] != "running" or job["generation"] != generation:
                 raise JobConflict("visualization_lease_lost")
             request = job["request"]
-            with jobs.transaction() as db:
-                current = jobs._fence(db, task_id, worker, generation)
-                revision_cap = min(
-                    self.ledger._budget(db, current).max_revisions, self.settings.max_revisions
-                )
             if digest(request.preferences or {}) != request.preferences_sha256:
                 raise JobConflict("frozen_preferences_required")
             snapshot = self.app.require_snapshot(context, task_id)
             attempt, feedback = self._latest(task_id, request.preferences_round)
             if job["phase"] in {"generating", "revising"}:
-                with jobs.transaction() as db:
-                    count = db.execute(
-                        "SELECT count(*) FROM visualization_attempts WHERE task_id=?", (task_id,)
-                    ).fetchone()[0]
-                if count > revision_cap:
-                    raise JobConflict("visualization_revision_budget_exceeded")
                 ordinal = (
                     0 if attempt is None else attempt["ordinal"] + (job["phase"] == "revising")
                 )
@@ -234,7 +209,6 @@ class VisualizationWorker:
                     call_key=key,
                     messages=messages,
                     reserved_tokens=reserve,
-                    max_tokens=8192,
                     json_object=request.delegation is not None
                     or request.shared_context is not None,
                 )
@@ -257,6 +231,12 @@ class VisualizationWorker:
                     if request.delegation
                     else completion.content
                 )
+                if attempt is not None and source == attempt["source"] and feedback:
+                    raise JobConflict(
+                        "render_no_progress"
+                        if feedback.get("state") == "failed"
+                        else "review_no_progress"
+                    )
                 with jobs.transaction() as db:
                     call_id = db.execute(
                         "SELECT call_id FROM visualization_provider_calls WHERE task_id=? AND call_key=?",
@@ -281,9 +261,6 @@ class VisualizationWorker:
                 if render["state"] == "failed":
                     if render.get("error", "").startswith("sandbox_"):
                         jobs.fail(task_id, worker, generation, error_code=render["error"])
-                        return None
-                    if attempt["ordinal"] >= revision_cap:
-                        jobs.fail(task_id, worker, generation, error_code="render_not_passed")
                         return None
                     jobs.transition(
                         task_id, worker, generation, expected_phase="rendering", phase="revising"
@@ -312,7 +289,7 @@ class VisualizationWorker:
                     jobs.transition(
                         task_id, worker, generation, expected_phase="reviewing", phase="publishing"
                     )
-                elif report["decision"] == "reject" or attempt["ordinal"] >= revision_cap:
+                elif report["decision"] == "reject":
                     jobs.fail(task_id, worker, generation, error_code="review_not_passed")
                     return None
                 else:

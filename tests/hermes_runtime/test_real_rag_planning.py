@@ -127,6 +127,9 @@ def test_deep_role_tool_groups_do_not_expose_submit_or_plan_to_researchers():
         "rag_search",
         "rag_submit",
     }
+    assert role_tool_names("deep", 30, planning=True, scoped=True) == role_tool_names(
+        "deep", 3, planning=True, scoped=True
+    )
 
 
 def test_delegation_cannot_select_another_model_or_force_receipt_placeholder():

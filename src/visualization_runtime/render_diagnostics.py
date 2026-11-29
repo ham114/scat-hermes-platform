@@ -72,6 +72,8 @@ def diagnostic(value, *, source_lines=200000):
 
 def failure_message(code):
     return {
+        "render_no_progress": "绘图脚本在渲染阶段执行失败，重复候选未修复同一问题，未进入本候选的视觉审核。",
+        "review_no_progress": "候选已完成渲染，但修订重复同一源码，尚未解决独立审核指出的问题。",
         "render_not_passed": "绘图脚本在渲染阶段执行失败，自动修订次数已用尽，未进入本候选的视觉审核。",
         "review_not_passed": "图表已完成渲染，但未通过独立视觉审核。",
         "render_execution_failed": "绘图脚本执行失败，未生成可供审核的图像。",

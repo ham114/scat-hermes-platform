@@ -252,18 +252,6 @@ def main():
             for name in ["actions", "platform", "worker"]
         }
     }
-    overlay["services"]["hermes-main"] = {
-        "environment": {
-            "SCAT_READONLY_BUDGET_JSON": json.dumps(
-                {
-                    "max_turns": 24,
-                    "max_llm_tokens": 600000,
-                    "max_tool_calls": 60,
-                    "wall_seconds": 360,
-                }
-            )
-        }
-    }
     (ROOT / "infra/compose/compose.smoke.yaml").write_text(json.dumps(overlay, indent=2) + "\n")
     (ROOT / "infra/compose/compose.visualization.yaml").write_text(
         json.dumps(visualization_overlay(), indent=2) + "\n"

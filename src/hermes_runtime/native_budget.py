@@ -1,12 +1,9 @@
-"""Budget adapter for the pinned DeepSeek Chat Completions Hermes profile."""
+"""Usage observation and trusted bindings for the pinned Hermes profile."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from threading import Timer
-
-from hermes_runtime.skill_budget import BudgetExhausted
 
 
 def verify_budget_source(root, source):
@@ -16,74 +13,51 @@ def verify_budget_source(root, source):
             raise RuntimeError("native_budget_source_mismatch")
 
 
-def attach_budget(agent, budget, bridge, *, input_projection=None):
+def attach_observer(agent, observer, bridge, *, input_projection=None):
     if getattr(agent, "api_mode", None) != "chat_completions":
-        raise RuntimeError("unsupported_budget_transport")
-    # The separate auxiliary compression client is outside this bounded transport.
-    # Fail on an oversized context rather than dispatch an unmetered model request.
+        raise RuntimeError("unsupported_observation_transport")
+    from hermes_runtime.native_unbounded import attach_unbounded
+
+    attach_unbounded(agent)
+    # Honcho owns semantic summaries. Do not create a hidden auxiliary model.
     agent.compression_enabled = False
     original_factory = agent._create_request_openai_client
-    wrapped_clients = []
 
     def instrument(client):
-        if any(client is old for old in wrapped_clients):
-            return client
+        current = client.chat.completions.create
+        cursor = current
+        while cursor is not None:
+            if getattr(cursor, "_scat_observer", None) is observer:
+                return client
+            cursor = getattr(cursor, "__wrapped__", None)
         client.max_retries = 0
-        completions = client.chat.completions
-        bounded = budget.wrap_create(completions.create)
-        if input_projection is None:
-            completions.create = bounded
-        else:
-
-            def projected(**kwargs):
-                return bounded(**input_projection(kwargs))
-
-            completions.create = projected
-        wrapped_clients.append(client)
+        observed = observer.wrap_create(current)
+        observed._scat_observer = observer
+        observed.__wrapped__ = current
+        client.chat.completions.create = (
+            (lambda **kwargs: observed(**input_projection(kwargs)))
+            if input_projection
+            else observed
+        )
+        if input_projection:
+            client.chat.completions.create.__wrapped__ = observed
         return client
 
-    def factory(**kwargs):
-        return instrument(original_factory(**kwargs))
-
-    agent._create_request_openai_client = factory
+    agent._create_request_openai_client = lambda **kwargs: instrument(original_factory(**kwargs))
     instrument(agent.client)
     original_run = agent.run_conversation
-    bridge._budgets[agent.session_id] = budget
+    bridge._budgets[agent.session_id] = observer
 
     def run(**kwargs):
-        def expired():
-            budget.exhaust("wall_seconds")
-            agent.interrupt("budget_exhausted:wall_seconds")
-
-        timer = Timer(budget.limits.wall_seconds, expired)
-        timer.daemon = True
-        timer.start()
-        result = None
         try:
-            try:
-                result = original_run(**kwargs)
-            except BudgetExhausted:
-                result = {"messages": [], "final_response": "只读运行额度已用尽。"}
-            state = budget.snapshot()
-            reason = state["exhausted"]
-            # A provider request or tool may have returned after its deadline.
-            with budget.lock:
-                if budget.clock() - state["started_at"] >= budget.limits.wall_seconds:
-                    reason = "wall_seconds"
-                    budget.exhaust(reason)
-            if reason:
-                result = {
-                    **result,
-                    "failed": True,
-                    "completed": False,
-                    "turn_exit_reason": "budget_exhausted",
-                    "error": "budget_exhausted:" + reason,
-                }
-            return result
+            return original_run(**kwargs)
         finally:
-            timer.cancel()
-            budget.finish()
+            observer.finish()
             bridge.finish_session(agent.session_id)
 
     agent.run_conversation = run
-    agent._scat_run_budget = budget
+    agent._scat_run_budget = observer  # Existing trusted script/RAG binding.
+
+
+# Compatibility import for old callers; this no longer installs budget gates.
+attach_budget = attach_observer

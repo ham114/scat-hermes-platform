@@ -74,13 +74,7 @@ class WorkflowOperations:
                 "SELECT * FROM skill_run_budgets WHERE scope=? AND run_id=?",
                 (row["scope"], row["run_id"]),
             ).fetchone()
-            if (
-                account is None
-                or account["exhausted"]
-                or account["finished_at"] is not None
-                or self.jobs.clock() - account["started_at"]
-                >= json.loads(account["limits_json"])["wall_seconds"]
-            ):
+            if account is None or account["exhausted"] or account["finished_at"] is not None:
                 raise StepError("workflow_job_budget_exhausted")
 
         return ModelStepStore(

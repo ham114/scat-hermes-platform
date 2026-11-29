@@ -60,9 +60,6 @@ def test_profile_root_cannot_escape_workspace(profiles, value):
         ("temperature", 3),
         ("temperature", float("nan")),
         ("temperature", True),
-        ("max_turns", True),
-        ("max_turns", 0),
-        ("max_turns", 100),
     ],
 )
 def test_generation_settings_reject_unbounded_values(field, value):
@@ -107,7 +104,7 @@ def test_profile_tuning_keeps_tool_policy_and_budget_ceiling():
         specification,
         SimpleNamespace(max_turns=8),
     )
-    assert result["agent"]["max_turns"] == 8
+    assert "max_turns" not in result["agent"]
     assert result["platform_toolsets"]["api_server"] == ["approved-only"]
 
 

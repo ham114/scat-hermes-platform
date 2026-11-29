@@ -279,7 +279,6 @@ class ImageReviewer:
                 call_key=key,
                 messages=messages,
                 reserved_tokens=image_reservation + len(text.encode()) + 4096,
-                max_tokens=2048,
                 json_schema=REVIEW_SCHEMA,
             )
         except ProviderError as error:
@@ -295,7 +294,6 @@ class ImageReviewer:
                 call_key=key,
                 messages=messages,
                 reserved_tokens=image_reservation + len(text.encode()) + 4096,
-                max_tokens=2048,
                 json_object=True,
             )
         with self.ledger.jobs.transaction() as db:

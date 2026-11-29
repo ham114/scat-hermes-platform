@@ -1,12 +1,15 @@
+"""Usage is persistent observation; permissions, closure and unknown remain fenced."""
+
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
-from hermes_runtime.native_budget import attach_budget
+from hermes_runtime.native_budget import attach_observer
 from hermes_runtime.skill_budget import BudgetExhausted, RunBudget
 from hermes_runtime.skill_policy import Budget, SkillPolicy, load_policy
 
@@ -20,9 +23,7 @@ from hermes_runtime.skill_policy import Budget, SkillPolicy, load_policy
         {"composition": {"max_depth": 17}},
         {"trace": {"archive_high_watermark": float("nan")}},
         {"trace": {"hot_retention_days": 20, "archive_retention_days": 10}},
-        {"budgets": {"readonly": {"max_cost": 1.0}}},
         {"budgets": {"readonly": {"currency": "INVALID"}}},
-        {"budgets": {"readonly": {"max_turns": 17}}},
         {"user_preferences": {"one": {"shell": 1}}},
     ],
 )
@@ -31,18 +32,22 @@ def test_bad_deployment_policy_is_rejected(patch):
         SkillPolicy.model_validate(patch)
 
 
-def test_policy_override_order_and_snapshot(tmp_path):
+def ledger(tmp_path, **limits):
+    return RunBudget(tmp_path / "usage.sqlite", "owner", "run", Budget(**limits), "policy")
+
+
+def test_retired_overrides_do_not_create_new_limits(tmp_path):
     policy = SkillPolicy(
         category_overrides={"query": {"max_tool_calls": 20}},
         user_preferences={"one": {"max_tool_calls": 10}},
     )
     assert (
-        policy.effective(category="query", user="one", request={"max_tool_calls": 3}).max_tool_calls
-        == 3
+        policy.effective(
+            category="query", user="one", request={"max_tool_calls": 11}
+        ).max_tool_calls
+        is None
     )
-    with pytest.raises(ValueError, match="ceiling"):
-        policy.effective(category="query", user="one", request={"max_tool_calls": 11})
-    assert policy.sha256 != SkillPolicy().sha256
+    assert Budget(max_cost=1, max_turns=1, max_llm_tokens=1).max_cost is None
     path = tmp_path / "policy.yaml"
     path.write_text("schema_version: 1\nsessions:\n  max_active: 2\n")
     assert load_policy(tmp_path, path).sessions.max_active == 2
@@ -50,96 +55,98 @@ def test_policy_override_order_and_snapshot(tmp_path):
         load_policy(tmp_path, Path("../outside.yaml"))
 
 
-def ledger(tmp_path, **limits):
-    return RunBudget(tmp_path / "budget.sqlite", "owner", "run", Budget(**limits), "policy")
-
-
-def test_concurrent_tool_attempts_and_reopen_cannot_reset_budget(tmp_path):
-    budgets = [ledger(tmp_path, max_tool_calls=3) for _ in range(8)]
-
-    def attempt(budget):
-        try:
-            budget.admit_tool()
-            return True
-        except BudgetExhausted:
-            return False
-
+def test_concurrent_observation_and_restart_preserve_all_attempts(tmp_path):
+    observers = [ledger(tmp_path, max_tool_calls=1) for _ in range(8)]
     with ThreadPoolExecutor(max_workers=8) as pool:
-        assert sum(pool.map(attempt, budgets)) == 3
-    assert ledger(tmp_path, max_tool_calls=3).snapshot()["tool_calls"] == 3
+        list(pool.map(lambda b: b.admit_tool(), observers))
+    assert ledger(tmp_path, max_tool_calls=100).snapshot()["tool_calls"] == 8
     with pytest.raises(ValueError, match="snapshot_mismatch"):
-        ledger(tmp_path, max_tool_calls=4)
+        RunBudget(tmp_path / "usage.sqlite", "owner", "run", Budget(), "different-policy")
 
 
-def test_llm_input_output_reservation_and_missing_usage(tmp_path):
-    budget = ledger(tmp_path, max_llm_tokens=1000, max_turns=2)
-    requests = []
+def test_requests_cross_old_token_call_and_elapsed_limits_without_payload_clamping(tmp_path):
+    now = [100.0]
+    observer = RunBudget(
+        tmp_path / "b.sqlite",
+        "s",
+        "r",
+        Budget(max_turns=1, max_llm_tokens=1, wall_seconds=1),
+        "p",
+        clock=lambda: now[0],
+    )
+    seen = []
 
     def create(**kwargs):
-        requests.append(kwargs)
+        seen.append(kwargs)
         return SimpleNamespace(
-            usage=SimpleNamespace(
-                model_dump=lambda: {
-                    "prompt_tokens": 8,
-                    "completion_tokens": 5,
-                    "prompt_cache_hit_tokens": 3,
-                }
-            )
+            usage={"prompt_tokens": 2000001, "completion_tokens": 9, "prompt_cache_hit_tokens": 3}
         )
 
-    invoke = budget.wrap_create(create)
-    invoke(messages=[{"role": "user", "content": "合成"}], max_tokens=900)
-    row = budget.snapshot()
-    assert row["provider_input_tokens"] == 8 and row["provider_cached_tokens"] == 3
-    assert 5 < row["charged_tokens"] < 1000
-    assert requests[0]["max_tokens"] < 1000
+    invoke = observer.wrap_create(create)
+    now[0] = 1000000
+    for i in range(70):
+        invoke(messages=[{"role": "user", "content": str(i)}], max_tokens=100000, timeout=120)
+    row = observer.snapshot()
+    assert (
+        row["llm_calls"] == 70
+        and row["provider_input_tokens"] == 70 * 2000001
+        and row["provider_cached_tokens"] == 210
+        and row["exhausted"] is None
+    )
+    assert all(v["max_tokens"] == 100000 and v["timeout"] == 120 for v in seen)
+    observer.admit_tool()
+    observer.finish()
+    with pytest.raises(BudgetExhausted, match="run_closed"):
+        observer.admit_tool()
+
+
+def test_provider_default_output_is_not_replaced_with_a_project_cap(tmp_path):
+    seen = []
+    observer = ledger(tmp_path)
+    observer.wrap_create(lambda **kw: seen.append(kw) or SimpleNamespace(usage=None))(
+        messages=["large" * 10000]
+    )
+    assert "max_tokens" not in seen[0]
+    with observer.lock, __import__("sqlite3").connect(observer.path) as db:
+        assert db.execute("SELECT state,usage FROM skill_model_calls").fetchone() == (
+            "succeeded",
+            None,
+        )
+
+
+def test_unknown_native_call_is_persistent_and_never_replayed(tmp_path):
+    observer = ledger(tmp_path)
+    seen = []
 
     def fail(**kwargs):
-        raise OSError("provider failure")
+        seen.append(kwargs)
+        raise httpx.ReadTimeout("synthetic lost response")
 
-    with pytest.raises(OSError):
-        budget.wrap_create(fail)(messages=[], max_tokens=5)
-    before = budget.snapshot()["charged_tokens"]
-    with pytest.raises(BudgetExhausted):
-        invoke(messages=[], max_tokens=5)
-    assert len(requests) == 1 and budget.snapshot()["charged_tokens"] == before
-
-
-def test_no_llm_request_if_input_reservation_exceeds_remaining_tokens(tmp_path):
-    budget = ledger(tmp_path, max_llm_tokens=5)
-    with pytest.raises(BudgetExhausted, match="max_llm_tokens"):
-        budget.wrap_create(lambda **kwargs: pytest.fail("provider must not be called"))(
-            messages=["large"]
-        )
-    assert budget.snapshot()["llm_calls"] == 0
+    with pytest.raises(httpx.ReadTimeout):
+        observer.wrap_create(fail)(messages=["same"])
+    with pytest.raises(BudgetExhausted, match="provider_outcome_unknown"):
+        ledger(tmp_path).wrap_create(fail)(messages=["same"])
+    assert len(seen) == 1
 
 
-def test_streaming_usage_and_close_are_accounted(tmp_path):
-    budget = ledger(tmp_path)
+def test_stream_usage_is_counted_once_and_early_close_stays_unknown(tmp_path):
+    observer = ledger(tmp_path)
     chunks = [
         SimpleNamespace(usage=None),
         SimpleNamespace(usage={"prompt_tokens": 10, "completion_tokens": 7}),
     ]
-    stream = budget.wrap_create(lambda **kw: iter(chunks))(messages=[], stream=True)
+    stream = observer.wrap_create(lambda **kw: iter(chunks))(messages=[], stream=True)
     assert list(stream) == chunks
     stream.close()
-    assert budget.snapshot()["provider_output_tokens"] == 7
+    assert observer.snapshot()["provider_output_tokens"] == 7
+    other = observer.wrap_create(lambda **kw: iter(chunks))(messages=["abort"], stream=True)
+    other.close()
+    with pytest.raises(BudgetExhausted, match="provider_outcome_unknown"):
+        observer.wrap_create(lambda **kw: iter(chunks))(messages=["abort"], stream=True)
 
 
-def test_wall_and_finish_block_new_calls(tmp_path):
-    now = [100.0]
-    budget = RunBudget(
-        tmp_path / "b.sqlite", "s", "r", Budget(wall_seconds=1), "p", clock=lambda: now[0]
-    )
-    now[0] = 102
-    with pytest.raises(BudgetExhausted, match="wall_seconds"):
-        budget.admit_tool()
-    budget.finish()
-    assert budget.snapshot()["finished_at"] == 102
-
-
-def test_native_request_factory_reuse_cannot_bypass_limits(tmp_path):
-    budget = ledger(tmp_path, max_turns=1)
+def test_native_factory_rebuild_is_observed_and_session_binding_is_cleaned(tmp_path):
+    observer = ledger(tmp_path, max_turns=1)
     calls = []
     client = SimpleNamespace(
         max_retries=3,
@@ -152,9 +159,11 @@ def test_native_request_factory_reuse_cannot_bypass_limits(tmp_path):
     bridge = SimpleNamespace(_budgets={}, finish_session=lambda sid: calls.append(sid))
 
     def conversation(**kwargs):
-        agent._create_request_openai_client(reason="one").chat.completions.create(messages=[])
-        agent._create_request_openai_client(reason="two").chat.completions.create(messages=[])
-        pytest.fail("second request must be refused")
+        for i in range(70):
+            agent._create_request_openai_client(reason=str(i)).chat.completions.create(
+                messages=[str(i)]
+            )
+        return {"completed": True}
 
     agent = SimpleNamespace(
         api_mode="chat_completions",
@@ -162,17 +171,14 @@ def test_native_request_factory_reuse_cannot_bypass_limits(tmp_path):
         session_id="n",
         _create_request_openai_client=lambda **kw: client,
         run_conversation=conversation,
-        interrupt=lambda reason: None,
     )
-    attach_budget(agent, budget, bridge)
-    result = agent.run_conversation()
-    assert result["failed"] and result["turn_exit_reason"] == "budget_exhausted"
-    assert len(calls) == 2 and calls[-1] == "n" and client.max_retries == 0
-    assert budget.snapshot()["llm_calls"] == 1
+    attach_observer(agent, observer, bridge)
+    assert agent.run_conversation()["completed"] and agent.max_iterations is None
+    assert len(calls) == 71 and calls[-1] == "n" and client.max_retries == 0
+    assert observer.snapshot()["llm_calls"] == 70
 
 
-def test_checked_in_policy_and_schema_are_serializable():
-    root = Path(__file__).resolve().parents[2]
-    policy = load_policy(root)
-    assert policy.effective().max_turns == 16
+def test_checked_in_policy_keeps_safety_and_has_no_cumulative_limit():
+    policy = load_policy(Path(__file__).resolve().parents[2])
+    assert policy.effective().max_turns is None and policy.resources.max_concurrent_jobs == 1
     assert json.loads(json.dumps(SkillPolicy.model_json_schema()))["additionalProperties"] is False

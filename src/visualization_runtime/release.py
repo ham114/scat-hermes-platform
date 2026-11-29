@@ -90,17 +90,10 @@ def audit(root, settings, task_path, parent_path, *, memory_path=None, worker=Fa
             if [r[0] for r in db.execute("SELECT version FROM visualization_schema")] != [5]:
                 raise ValueError("release_visualization_schema_unsupported")
 
-    def parent():
-        if parent_path is None or "skill_run_budgets" not in inspect_database(
-            confined_path(root, parent_path)
-        ):
-            raise ValueError("release_parent_budget_missing")
-
     def memory():
         if memory_path is None or not {
             "memory_users",
-            "chart_memory_state",
-            "chart_preferences",
+            "memory_outbox",
         } <= inspect_database(confined_path(root, memory_path)):
             raise ValueError("release_chart_memory_missing")
 
@@ -110,7 +103,6 @@ def audit(root, settings, task_path, parent_path, *, memory_path=None, worker=Fa
 
     check("runtime_lock", runtime)
     check("task_state", tasks)
-    check("parent_budget", parent)
     check("chart_memory", memory)
     if worker:
         check("provider_configuration", credentials)

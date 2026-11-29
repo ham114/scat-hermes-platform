@@ -201,12 +201,7 @@ def execute_backend(root, state_path, identity, generation):
             "SELECT * FROM skill_run_budgets WHERE scope=? AND run_id=?",
             (task["scope"], task["run_id"]),
         ).fetchone()
-        if (
-            budget is None
-            or budget["exhausted"]
-            or jobs.clock() - budget["started_at"]
-            >= json.loads(budget["limits_json"])["wall_seconds"]
-        ):
+        if budget is None or budget["exhausted"]:
             raise TaskConflict("CPU job budget exhausted")
         db.execute(
             "UPDATE skill_backend_executions SET state='running',pid=?,process_start=?,started=?,calls=calls+1 WHERE id=? AND state='prepared'",

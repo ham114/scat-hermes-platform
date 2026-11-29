@@ -294,6 +294,21 @@ def test_worker_restart_does_not_fence_another_live_job(workspace):
     assert states[second["id"]] == "running"
 
 
+def test_script_receipts_cross_retired_run_count_without_losing_unknown_guard(workspace):
+    path = workspace / "unbounded.sqlite"
+    store = ScriptStore(path, workspace)
+    policy = ScriptPolicy.model_validate({"max_runs_per_run": 1})
+    for index in range(12):
+        row, replayed = store.claim("owner", "run", uuid4(), str(index), {}, policy)
+        assert not replayed
+        assert store.finish(row["id"], "succeeded", {"index": index})
+    row, _ = store.claim("owner", "run", uuid4(), "lost", {}, policy)
+    assert store.finish(row["id"], "unknown")
+    restarted = ScriptStore(path, workspace)
+    with pytest.raises(ScriptError, match="script_unresolved_execution"):
+        restarted.claim("owner", "run", uuid4(), "next", {}, policy)
+
+
 def test_native_bridge_retains_load_budget_and_scoped_receipts(author, workspace):
     from application.context import ExecutionContext
     from hermes_runtime.results import ToolResultStore

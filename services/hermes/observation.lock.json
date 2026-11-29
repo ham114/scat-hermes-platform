@@ -1,0 +1,12 @@
+{
+  "upstream_commit": "5b147ab036d6d19131bff8d20701b5001eab844a",
+  "native_sources": {
+    "agent/conversation_loop.py": "5a2b1973189300f0f07a990e39c6f5ddf200288aaec1032205685bef3437e4bf",
+    "agent/turn_context.py": "09a6159b0301da271f1a6bdcf15d924a05dee8d7d6b9e2f4ed46e406aac0aa4e",
+    "agent/turn_finalizer.py": "4c1e83c6a23bcb7fc10f942306459b54b130975fdce3d76d8fd7f2432698632e",
+    "agent/turn_loop_errors.py": "88c44951b33ed8bf5e98f6816df306372d3888fd7db2cc6376d816e95b70e7b5",
+    "agent/turn_truncation.py": "cded3d067441ddac4e2362347cc55ba4d00e47baf529ba4b68b30380c396e0eb",
+    "agent/turn_iteration_prep.py": "73ceb91f917a682665845360557a8a45c0623e257ff9fee4995ae786ce2a441a",
+    "agent/iteration_budget.py": "c6ac199bf3d53ae6eb840fa1e72fa191e8c00af535f0621896a98196fe880f72"
+  }
+}

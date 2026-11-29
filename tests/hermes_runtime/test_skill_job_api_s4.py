@@ -88,9 +88,5 @@ async def test_http_budget_revision_requires_explicit_confirmation_and_snapshot(
         assert (await client.post(path, json=body)).status_code == 409
         body["snapshot_sha256"] = view["snapshot_sha256"]
         result = await client.post(path, json=body)
-        assert result.status_code == 200 and result.json()["skill_job"]["budget_revision"] == 1
-        limits = tasks.skills.store.limits(view["task_id"])
-        assert (
-            limits["max_tool_calls"] == 4
-            and limits["max_llm_tokens"] == view["skill_job"]["budget"]["max_llm_tokens"]
-        )
+        assert result.status_code == 409
+        assert tasks.skills.store.limits(view["task_id"])["max_tool_calls"] is None

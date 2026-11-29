@@ -21,17 +21,14 @@ class LedgerProvider:
         call_key,
         messages,
         reserved_tokens,
-        max_tokens=1200,
+        max_tokens=None,
         json_object=False,
         json_schema=None,
     ):
-        if (
-            type(max_tokens) is not int
-            or not 1 <= max_tokens <= 8192
-            or type(reserved_tokens) is not int
-            or reserved_tokens < max_tokens
-        ):
-            raise ValueError("invalid_provider_output_reservation")
+        if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 1):
+            raise ValueError("invalid_provider_output_setting")
+        if type(reserved_tokens) is not int or reserved_tokens < 1:
+            raise ValueError("invalid_provider_estimate")
         fingerprint = digest(
             {
                 "model": self.config.model,
@@ -54,14 +51,10 @@ class LedgerProvider:
         )
         if row["state"] == "succeeded":
             return self.ledger.saved_completion(row)
-        remaining = self.ledger.start_call(task_id, worker, generation, row["call_id"])
+        self.ledger.start_call(task_id, worker, generation, row["call_id"])
         try:
             response = await complete(
-                self.config.model_copy(
-                    update={
-                        "timeout_seconds": max(0.001, min(self.config.timeout_seconds, remaining))
-                    }
-                ),
+                self.config,
                 messages,
                 max_tokens=max_tokens,
                 json_object=json_object,

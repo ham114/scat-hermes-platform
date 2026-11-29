@@ -378,14 +378,13 @@ def test_only_finished_idle_sessions_are_reclaimed(guarded, monkeypatch):
     assert "session" not in bridge._sessions and "other" in bridge._sessions
 
 
-def test_tool_budget_includes_skill_reads_and_failed_attempts(guarded):
+def test_usage_observation_preserves_skill_authorization(guarded):
     from hermes_runtime.skill_budget import RunBudget
     from hermes_runtime.skill_policy import Budget
 
     bridge, _, registry, calls = guarded
-    bridge._budgets["session"] = RunBudget(
-        bridge.trace_path, "owner:thread", "run-1", Budget(max_tool_calls=1), "p"
-    )
+    observer = RunBudget(bridge.trace_path, "owner:thread", "run-1", Budget(max_tool_calls=1), "p")
+    bridge._budgets["session"] = observer
     assert invoke(registry)["error"] == "skill_required"
-    assert invoke(registry, name="skills_list")["error"] == "budget_exhausted:max_tool_calls"
-    assert not calls
+    invoke(registry, name="skills_list")
+    assert observer.snapshot()["tool_calls"] == 2 and [call[0] for call in calls] == ["skills_list"]

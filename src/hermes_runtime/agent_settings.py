@@ -99,7 +99,7 @@ class AgentSettingsStore:
         value = yaml_load(raw.decode())
         if section in ROLES:
             value = {k: value[k] for k in ("model", "agent", "memory")}
-            validate_settings(value)
+            value = validate_settings(value)
         elif section in {"memory", "learning"}:
             value = AutonomyPolicy.model_validate(value).model_dump()[section]
             value = {
@@ -125,7 +125,7 @@ class AgentSettingsStore:
         if section in ROLES:
             if (
                 not isinstance(changes, dict)
-                or set(changes) - {"model", "temperature", "max_turns"}
+                or set(changes) - {"model", "temperature"}
                 or not changes
             ):
                 raise ValueError("invalid_profile_changes")
@@ -145,26 +145,8 @@ class AgentSettingsStore:
                 raise ValueError("setting_not_editable")
             original[section].update(changes)
             AutonomyPolicy.model_validate(original)
-        elif section == "proxy":
-            if not isinstance(changes, dict) or not changes or set(changes) - LIMITS:
-                raise ValueError("invalid_budget_changes")
-            if any(type(v) is not int or v < 1 or v > original[k] for k, v in changes.items()):
-                raise ValueError("budget_can_only_be_reduced")
-            original.update(changes)
-        elif section == "policy":
-            from hermes_runtime.skill_policy import Budget, lower_budget
-
-            if (
-                not isinstance(changes, dict)
-                or not changes
-                or set(changes) - {"readonly", "background"}
-            ):
-                raise ValueError("invalid_budget_changes")
-            for k, v in changes.items():
-                original["budgets"][k] = lower_budget(
-                    Budget.model_validate(current["value"][k]), v
-                ).model_dump()
-            SkillPolicy.model_validate(original)
+        elif section in {"proxy", "policy"}:
+            raise ValueError("cumulative_limits_retired")
         else:
             original = tool_policy(changes)
         return current, original
@@ -212,9 +194,7 @@ class AgentSettingsStore:
             return dict(db.execute("SELECT * FROM proposals WHERE id=?", (identity,)).fetchone())
 
     def snapshot(self, actor):
-        sections = [
-            self.read(s) for s in [*ROLES, "memory", "learning", "proxy", "policy", "tools"]
-        ]
+        sections = [self.read(s) for s in [*ROLES, "memory", "learning", "tools"]]
         profiles = [
             metadata(self.root, name, base=base) for name, base in self.targets["profiles"].items()
         ]
@@ -232,6 +212,12 @@ class AgentSettingsStore:
         today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
         usage_path = checked_path(self.root, self.targets["usage"])
         with closing(sqlite3.connect("file:" + usage_path.as_posix() + "?mode=ro", uri=True)) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(model_calls)")}
+            reported = (
+                "(usage_reported=1 OR input_tokens>0 OR output_tokens>0)"
+                if "usage_reported" in columns
+                else "(input_tokens>0 OR output_tokens>0)"
+            )
 
             def totals(where="", params=()):
                 row = db.execute(
@@ -239,9 +225,18 @@ class AgentSettingsStore:
                     + where,
                     params,
                 ).fetchone()
-                return dict(
+                result = dict(
                     zip(("requests", "reserved_units", "input_tokens", "output_tokens"), row)
                 )
+                missing = db.execute(
+                    "SELECT sum(CASE WHEN "
+                    + reported
+                    + " THEN 0 ELSE 1 END) FROM model_calls"
+                    + where,
+                    params,
+                ).fetchone()[0]
+                result["usage_unreported_requests"] = missing or 0
+                return result
 
             usage = {"day": today, "today": totals(" WHERE day=?", (today,)), "lifetime": totals()}
         return {

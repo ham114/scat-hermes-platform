@@ -19,18 +19,33 @@ class StrictModel(BaseModel):
 
 
 class Budget(StrictModel):
-    max_turns: Positive = 16
-    max_llm_tokens: Positive = 1000000
-    max_tool_calls: Positive = 32
-    wall_seconds: Positive = 240
-    max_cost: Annotated[float, Field(gt=0)] | None = None
+    """Compatibility envelope for old snapshots; all cumulative controls retired."""
+
+    max_turns: int | None = None
+    max_llm_tokens: int | None = None
+    max_tool_calls: int | None = None
+    wall_seconds: int | None = None
+    max_cost: float | None = None
     currency: Literal["CNY", "USD"] = "CNY"
 
-    @model_validator(mode="after")
-    def supported_currency_limit(self):
-        if self.max_cost is not None:
-            raise ValueError("strict_cost_limit_requires_verified_provider_metering")
-        return self
+    @model_validator(mode="before")
+    @classmethod
+    def retire_limits(cls, value):
+        if isinstance(value, dict):
+            return {
+                **value,
+                **{
+                    key: None
+                    for key in (
+                        "max_turns",
+                        "max_llm_tokens",
+                        "max_tool_calls",
+                        "wall_seconds",
+                        "max_cost",
+                    )
+                },
+            }
+        return value
 
 
 class TracePolicy(StrictModel):
@@ -66,11 +81,7 @@ class ResourcesPolicy(StrictModel):
 
 class Budgets(StrictModel):
     readonly: Budget = Field(default_factory=Budget)
-    background: Budget = Field(
-        default_factory=lambda: Budget(
-            max_turns=24, max_llm_tokens=1000000, max_tool_calls=80, wall_seconds=1800
-        )
-    )
+    background: Budget = Field(default_factory=Budget)
 
 
 class SkillPolicy(StrictModel):
@@ -82,11 +93,7 @@ class SkillPolicy(StrictModel):
     budgets: Budgets = Field(default_factory=Budgets)
     resources: ResourcesPolicy = Field(default_factory=ResourcesPolicy)
     readonly_ceiling: Budget = Field(default_factory=Budget)
-    background_ceiling: Budget = Field(
-        default_factory=lambda: Budget(
-            max_turns=48, max_llm_tokens=2000000, max_tool_calls=160, wall_seconds=3600
-        )
-    )
+    background_ceiling: Budget = Field(default_factory=Budget)
     category_overrides: dict[str, dict[str, Positive]] = Field(default_factory=dict)
     user_preferences: dict[str, dict[str, Positive]] = Field(default_factory=dict)
 
@@ -132,12 +139,9 @@ class SkillPolicy(StrictModel):
                 "sessions.max_active",
                 "sessions.idle_ttl_seconds (finished only)",
                 "composition.max_depth",
-                "budgets.readonly",
             ],
             "enforced_in_s4": [
-                "budgets.background (shared cumulative job ledger)",
                 "resources.max_concurrent_jobs",
-                "background_ceiling and explicit budget revisions",
             ],
             "enforced_in_s6": [
                 "terminal-run atomic cold archive, integrity and scoped reads",
@@ -146,7 +150,7 @@ class SkillPolicy(StrictModel):
                 "scope/release catalogue LRU/TTL cache; live snapshot verification on every hit",
             ],
             "reserved_for_later_stages": [],
-            "token_accounting": "conservative UTF-8 request byte reservation plus output cap; provider usage recorded separately",
+            "token_accounting": "observation only; request estimate and provider usage separate; no cumulative admission",
         }
 
 
@@ -156,9 +160,6 @@ def lower_budget(base: Budget, values: dict) -> Budget:
     if set(values) - set(Budget.model_fields):
         raise ValueError("unknown_budget_field")
     result = Budget.model_validate({**base.model_dump(), **values})
-    for name in ["max_turns", "max_llm_tokens", "max_tool_calls", "wall_seconds"]:
-        if getattr(result, name) > getattr(base, name):
-            raise ValueError("budget_override_exceeds_authorized_ceiling:" + name)
     if result.currency != base.currency:
         raise ValueError("budget_currency_mismatch")
     return result

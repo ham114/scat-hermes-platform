@@ -1,4 +1,4 @@
-"""Private persistent-budget model relay for memory, author and synthetic trials."""
+"""Private observation-only model relay for memory, author and synthetic trials."""
 
 import json
 import os
@@ -18,19 +18,8 @@ def create_app(*, ledger_path=None):
 
     from hermes_runtime.autonomy_config import private_text
     from hermes_runtime.daily_budget import DailyBudget, UnresolvedModelCall
-    from hermes_runtime.skills import checked_path
-    from hermes_runtime.validation_proxy import validation_reserver
 
-    directory = ROOT / "var/deploy/autonomy"
-    policy = json.loads((directory / "proxy.json").read_text())
-    campaign_path = os.environ.get("SCAT_MODEL_CAMPAIGN_FILE")
-    campaign = json.loads(checked_path(ROOT, campaign_path).read_text()) if campaign_path else None
-    budget = DailyBudget(
-        ledger_path or ROOT / "var/autonomy/budget/state.sqlite",
-        campaign=campaign,
-        validation_reserve=validation_reserver(ROOT),
-        **policy,
-    )
+    budget = DailyBudget(ledger_path or ROOT / "var/autonomy/budget/state.sqlite")
     access = {
         role: private_text(ROOT, "var/deploy/autonomy/secrets/" + role + ".key")
         for role in ("memory", "author", "trial")
@@ -42,8 +31,7 @@ def create_app(*, ledger_path=None):
     def health():
         return {
             "status": "ready",
-            "daily_requests": budget.daily_requests,
-            "daily_conservative_units": budget.daily_units,
+            "usage_mode": "observation_only",
         }
 
     @app.post("/v1/chat/completions")
@@ -67,23 +55,20 @@ def create_app(*, ledger_path=None):
             body = json.loads(raw)
             if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
                 raise TypeError("invalid_request")
-            maximum = body.pop("max_completion_tokens", body.get("max_tokens", 4096))
-            if type(maximum) is not int or maximum < 1:
+            maximum = body.pop("max_completion_tokens", body.get("max_tokens"))
+            if maximum is not None and (type(maximum) is not int or maximum < 1):
                 raise ValueError("invalid_output_bound")
-            body["max_tokens"] = maximum if role == "memory" else min(maximum, 8192)
+            if maximum is not None:
+                body["max_tokens"] = maximum
             body["model"], body["thinking"] = "deepseek-flash", {"type": "disabled"}
             canonical = json.dumps(body, ensure_ascii=False).encode()
-            identity = (
-                budget.observe(role, canonical, body["max_tokens"], protect_unknown=True)
-                if role == "memory"
-                else budget.reserve(role, canonical, body["max_tokens"])
-            )
+            identity = budget.observe(role, canonical, maximum or 0, protect_unknown=True)
         except UnresolvedModelCall:
             return JSONResponse(
                 {"error": {"message": "upstream_outcome_unknown", "automatic_replay": False}}, 503
             )
         except (ValueError, TypeError, KeyError):
-            return JSONResponse({"error": {"message": "invalid_request_or_budget_exhausted"}}, 429)
+            return JSONResponse({"error": {"message": "invalid_request"}}, 400)
         client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(120, connect=10))
         try:
             upstream = await client.send(

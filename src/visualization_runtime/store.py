@@ -75,7 +75,7 @@ class VisualizationJobStore:
             db.execute(
                 "INSERT OR IGNORE INTO visualization_job_budgets "
                 "SELECT task_id,?,created+? FROM visualization_jobs",
-                (self.limits.model_dump_json(), self.limits.wall_seconds),
+                (self.limits.model_dump_json(), 0),
             )
             db.execute("DELETE FROM visualization_schema")
             db.execute("INSERT INTO visualization_schema VALUES(5)")
@@ -104,12 +104,6 @@ class VisualizationJobStore:
         return value
 
     def _recover(self, db):
-        db.execute(
-            "UPDATE visualization_jobs SET state='failed',error_code='visualization_deadline_exceeded',"
-            "updated=? WHERE state='queued' AND task_id IN "
-            "(SELECT task_id FROM visualization_job_budgets WHERE deadline<=?)",
-            (self.clock(), self.clock()),
-        )
         rows = db.execute(
             "SELECT * FROM visualization_jobs WHERE state='running' AND lease_until<=?",
             (self.clock(),),
@@ -186,7 +180,7 @@ class VisualizationJobStore:
             self._event(db, row, "queued")
             db.execute(
                 "INSERT INTO visualization_job_budgets VALUES(?,?,?)",
-                (task_id, self.limits.model_dump_json(), now + self.limits.wall_seconds),
+                (task_id, self.limits.model_dump_json(), now),
             )
             return self._decode(row)
 

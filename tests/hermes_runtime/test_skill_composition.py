@@ -134,4 +134,4 @@ def test_expanded_profile_keeps_legacy_five_tools():
     assert set(new["mcp_servers"]["scat"]["tools"]["include"]) == set(ALL_READ_ONLY_TOOLS)
     assert "--skill-tools" not in legacy["mcp_servers"]["scat"]["args"]
     assert "--skill-tools" in new["mcp_servers"]["scat"]["args"]
-    assert new["agent"]["max_turns"] == 16
+    assert "max_turns" not in new["agent"]

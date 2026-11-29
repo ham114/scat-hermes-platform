@@ -56,7 +56,7 @@ def role_tool_names(mode: str, ordinal: int, *, planning: bool, scoped: bool) ->
         return {"rag_plan", "delegate_task"}
     if ordinal in (1, 2):
         return {"rag_read", "rag_search"}
-    if ordinal == 3:
+    if ordinal >= 3:
         return {"rag_read", "rag_search", "rag_submit"}
     raise ValueError("unexpected_rag_role")
 
@@ -101,8 +101,6 @@ def load_config(path: Path) -> dict:
     bounds = {
         "auto_min_characters": (1, 1000),
         "max_output_tokens": (256, 4096),
-        "max_searches_per_session": (1, 2),
-        "max_reads_per_session": (1, 10),
     }
     for name, (low, high) in bounds.items():
         if type(config[name]) is not int or not low <= config[name] <= high:
@@ -114,26 +112,8 @@ def load_config(path: Path) -> dict:
     select_mode("configuration validation", config["mode"], config)
     from hermes_runtime.skill_policy import Budget
 
-    ceilings = {
-        "run_budget": (28, 1000000, 60, 360),
-        "batch_budget": (320, 8000000, 1000, 7200),
-    }
-    for key, limits in ceilings.items():
-        budget = Budget.model_validate(config[key])
-        if any(
-            value > ceiling
-            for value, ceiling in zip(
-                (
-                    budget.max_turns,
-                    budget.max_llm_tokens,
-                    budget.max_tool_calls,
-                    budget.wall_seconds,
-                ),
-                limits,
-                strict=True,
-            )
-        ):
-            raise ValueError("rag_budget_exceeds_reviewed_ceiling")
+    for key in ("run_budget", "batch_budget"):
+        Budget.model_validate(config[key])  # Legacy metadata, never admission.
     return config
 
 
@@ -253,8 +233,6 @@ class EvidenceStore:
             raise ValueError("invalid_search_query")
         with self.lock:
             used = self.searches.get(session, 0)
-            if used >= self.config["max_searches_per_session"]:
-                raise ValueError("search_budget_exhausted")
             self.searches[session] = used + 1
         started = time.monotonic()
         rows = self.backend(query)
@@ -306,8 +284,6 @@ class EvidenceStore:
             if any(not isinstance(i, str) or i not in self.issued for i in evidence_ids):
                 raise ValueError("unknown_or_cross_run_evidence")
             count = len(self.reads.get(session, set()) | set(evidence_ids))
-            if count > self.config["max_reads_per_session"]:
-                raise ValueError("read_budget_exhausted")
             self.read_counts[session] = count
             self.reads.setdefault(session, set()).update(evidence_ids)
             self.events.append(

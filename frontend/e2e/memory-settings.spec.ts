@@ -192,6 +192,9 @@ test('agent settings preview saves only pending intent with independent confirma
   await page.getByLabel('设置管理凭据').fill('synthetic-admin')
   await page.getByRole('button', { name: '连接 / 刷新配置' }).click()
   await expect(page.getByRole('status')).toContainText('运行中实际配置尚未核实')
+  await expect(page.getByRole('heading', { name: '模型用量', exact: true })).toBeVisible()
+  await expect(page.getByText(/不按累计次数、token或费用停止任务/)).toBeVisible()
+  expect(await page.getByLabel('配置修改JSON').inputValue()).not.toContain('max_turns')
   await page.getByLabel('配置修改JSON').fill('{"temperature":0.3}')
   await page.getByRole('button', { name: '校验并预览差异' }).click()
   expect(writes).toBe(0)
@@ -206,10 +209,7 @@ test('agent settings preview saves only pending intent with independent confirma
   ).not.toContain('synthetic-admin')
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.screenshot({
-    path: resolve(
-      import.meta.dirname,
-      `../../docs/validation/20261107-settings-${info.project.name}.png`,
-    ),
+    path: resolve(process.env.SCAT_VIS_QA_DIR || tmpdir(), `settings-${info.project.name}.png`),
     fullPage: true,
     scale: 'css',
   })

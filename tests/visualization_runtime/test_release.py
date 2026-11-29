@@ -63,6 +63,7 @@ def test_control_admission_does_not_require_execution_credentials(pipeline):
             context,
             CreateVisualization(request_id="control", intent="draw", data_refs=[refs]),
             parent_run_id="run_fixture",
+            shared_context=_turn(),
         )
     )
     assert created["state"] == "queued"
@@ -238,3 +239,20 @@ def test_malformed_review_is_named_and_not_retried_or_published(pipeline):
     assert calls == {"code": 1, "review": 1}
     with app.jobs.transaction() as db:
         assert db.execute("SELECT count(*) FROM visualization_publications").fetchone()[0] == 0
+
+
+def _turn():
+    return {
+        "schema_version": 2,
+        "context_id": "fixture-context",
+        "revision": 1,
+        "user_event_id": "fixture-user-input",
+        "user_message": "绘制当前授权数据",
+        "recent_events": [],
+        "memory": {
+            "enabled": False,
+            "fence": {"epoch": 0, "revision": 0, "enabled": False},
+            "honcho": {},
+        },
+        "target": {},
+    }

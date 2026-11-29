@@ -39,8 +39,6 @@ const labels: Record<string, string> = {
   'scat-author': '技能作者',
   memory: '记忆参数',
   learning: '自动学习参数',
-  proxy: '每日与累计预算',
-  policy: '运行预算',
   tools: '工具组限制',
 }
 const section = computed(() => snapshot.value?.sections.find((x) => x.section === selected.value))
@@ -81,7 +79,6 @@ function select(value: string) {
       ? {
           model: (s?.value.model as { default: string })?.default,
           temperature: (s?.value.agent as { temperature: number })?.temperature,
-          max_turns: (s?.value.agent as { max_turns: number })?.max_turns,
         }
       : (s?.value ?? {}),
     null,
@@ -148,7 +145,7 @@ onUnmounted(() => {
         </article>
       </div>
       <section class="panel">
-        <h2>模型额度</h2>
+        <h2>模型用量</h2>
         <p>日期 {{ snapshot.usage.day }}（北京时间）</p>
         <div class="usage">
           <div
@@ -165,6 +162,7 @@ onUnmounted(() => {
                       reserved_units: '保守计量单位',
                       input_tokens: '供应商输入 token',
                       output_tokens: '供应商输出 token',
+                      usage_unreported_requests: '供应商未报告用量的请求',
                     }[k] ?? k
                   }}
                 </dt>
@@ -173,7 +171,9 @@ onUnmounted(() => {
             </dl>
           </div>
         </div>
-        <p>失败与结果不明请求不退回预留。每日、累计和单次运行上限分别约束；不能以此换算费用。</p>
+        <p>
+          仅记录请求估计与供应商报告用量，不按累计次数、token或费用停止任务；结果不明的用量保持待核实。
+        </p>
       </section>
       <section class="panel">
         <h2>配置</h2>
@@ -197,9 +197,6 @@ onUnmounted(() => {
         <pre v-if="selected === 'tools'">{{
           JSON.stringify(snapshot.optional_groups, null, 2)
         }}</pre>
-        <p v-if="selected === 'proxy' || selected === 'policy'">
-          此入口只允许收紧已有预算，不清零账本或移除累计封顶。
-        </p>
         <textarea
           v-model="editor"
           aria-label="配置修改JSON"

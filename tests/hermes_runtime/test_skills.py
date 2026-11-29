@@ -244,7 +244,7 @@ def test_optional_profile_has_exact_read_tools_and_preserves_legacy_defaults():
     ]
     assert "skills" not in config["platform_toolsets"]["api_server"]
     assert config["skills"]["external_dirs"] == []
-    assert config["agent"]["max_turns"] == 16
+    assert "max_turns" not in config["agent"]
 
 
 def test_checked_in_release_is_complete():

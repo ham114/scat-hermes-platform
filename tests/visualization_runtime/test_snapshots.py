@@ -232,5 +232,5 @@ def test_factory_respects_disabled_feature_and_maps_operator_limits(setup_snapsh
         task_timeout_seconds=60,
     )
     app = create_visualization_tasks(tmp_path, tmp_path / "factory.sqlite", settings, receipts)
-    assert app.jobs.limits.daily_provider_requests == 5
-    assert app.jobs.limits.max_revisions == 1 and app.jobs.limits.wall_seconds == 60
+    assert app.jobs.limits.model_dump() == {}
+    assert not type(app.jobs.limits).model_fields

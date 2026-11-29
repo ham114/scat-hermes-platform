@@ -8,7 +8,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from hermes_runtime.script_language import Interpreter, ScriptError, encode, validate_value
+from hermes_runtime.script_language import (  # noqa: E402
+    Interpreter,
+    ScriptError,
+    encode,
+    validate_value,
+)
 
 
 def frame(value):
@@ -35,8 +40,6 @@ def main():
     def call(operation, arguments):
         nonlocal count
         count += 1
-        if count > limits["max_tool_calls"]:
-            raise ScriptError("script_tool_budget_exhausted")
         frame({"type": "call", "seq": count, "operation": operation, "arguments": arguments})
         raw = sys.stdin.buffer.readline(limits["max_frame_bytes"] + 1)
         if not raw or len(raw) > limits["max_frame_bytes"]:

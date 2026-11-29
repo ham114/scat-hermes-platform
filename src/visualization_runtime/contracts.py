@@ -25,12 +25,9 @@ class SourceReference(Contract):
 
 
 class ExecutionLimits(Contract):
-    max_provider_requests: int = Field(default=10, ge=1, le=30)
-    max_total_tokens: int = Field(default=60000, ge=1, le=500000)
-    max_revisions: int = Field(default=2, ge=0, le=5)
-    wall_seconds: int = Field(default=900, ge=1, le=3600)
-    daily_provider_requests: int = Field(default=100, ge=1, le=10000)
-    daily_tokens: int = Field(default=600000, ge=1, le=5000000)
+    """Old limit fields are accepted only to decode historical snapshots."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
 
 
 class DialogueMessage(Contract):

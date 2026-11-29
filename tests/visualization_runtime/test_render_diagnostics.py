@@ -71,7 +71,6 @@ def test_repair_receives_actual_diagnostic_and_unchanged_delegation(pipeline):
                     "source": "export async function render() { /* "
                     + ("wrong_query" if len(calls) == 1 else "fixed_query")
                     + " */ }",
-                    "memory_changes": [],
                 }
             ),
             body["model"],
@@ -95,7 +94,7 @@ def test_failed_render_status_explains_stage_without_claiming_review(pipeline):
     job = create(app, context, refs, "只绘制高度")
     assert asyncio.run(worker.run_once())
     view = app.view(context, job["task_id"])
-    assert view.error_code == "render_not_passed"
+    assert view.error_code == "render_no_progress"
     assert "渲染阶段执行失败" in view.error_message
     assert "未进入本候选的视觉审核" in view.error_message
     assert not observed["review"]

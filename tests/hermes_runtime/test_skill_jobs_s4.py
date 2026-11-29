@@ -286,62 +286,60 @@ def test_nested_delegations_cannot_increase_capability_or_depth(app):
         app.skills.store.session(identity)
 
 
-def test_child_sessions_share_job_budget_across_restart(app):
-    _, row = approved(app, budget={"max_tool_calls": 3})
+def test_child_sessions_share_observation_across_restart_and_fence_revocation(app):
+    context, row = approved(app, budget={"max_tool_calls": 1})
     row = app.skills.store.claim("worker-a")
     _, a, _ = bound(app, row)
     _, b, _ = bound(app, row)
     first = JobBudget(app.skills.store, row, a)
     second = JobBudget(app.skills.store, row, b)
-    first.admit_tool()
-    second.admit_tool()
+    for _ in range(170):
+        first.admit_tool()
     first.finish()
     restored = JobBudget(app.skills.store, row, b)
     restored.admit_tool()
-    with pytest.raises(BudgetExhausted):
+    assert first.snapshot()["tool_calls"] == 171 and first.snapshot()["finished_at"] is None
+    assert second.snapshot()["exhausted"] is None
+    app.skills.store.state(context.scope_key, row["task_id"], "paused")
+    with pytest.raises(BudgetExhausted, match="fenced"):
         restored.admit_tool()
-    assert first.snapshot()["tool_calls"] == 3 and first.snapshot()["finished_at"] is None
-    assert restored.snapshot()["exhausted"] == "max_tool_calls"
 
 
-def test_parent_planning_usage_imported_once_only_after_finish(app, tmp_path):
+def test_parent_planning_end_does_not_gate_or_charge_accepted_child(app, tmp_path):
     ledger = tmp_path / "planner.sqlite"
     app.skills.parent_budget_path = ledger
     context = ExecutionContext("scat-researcher", "planner")
-    parent = RunBudget(ledger, context.scope_key, "run_parent", Budget(), "parent-policy")
+    parent = RunBudget(
+        ledger, context.scope_key, "run_parent", Budget(max_tool_calls=1), "parent-policy"
+    )
     parent.admit_tool()
     parent.reserve_llm({"messages": [{"content": "synthetic"}]})
     _, view = prepare(app, source_run="run_parent", context=context)
     app.confirm(context, view["task_id"], view["snapshot_sha256"])
-    assert app.skills.store.claim("child") is None
-    parent.admit_tool()
+    row = app.skills.store.claim("child")
+    assert row is not None
     parent.finish()
     app.skills.ready_parents()
     app.skills.ready_parents()
-    row = app.skills.store.claim("child")
     usage = ensure_account(app.skills.store, row).snapshot()
-    assert usage["tool_calls"] == 2 and usage["llm_calls"] == 1 and usage["charged_tokens"] > 0
+    assert usage["tool_calls"] == usage["llm_calls"] == 0
+    _, session, _ = bound(app, row, worker="child")
+    child = JobBudget(app.skills.store, row, session)
+    child.admit_tool()
+    assert child.snapshot()["tool_calls"] == 1
 
 
-def test_budget_revision_preserves_usage_and_requires_pause(app):
+def test_retired_budget_revision_cannot_reintroduce_limits_or_reset_usage(app):
     context, row = approved(app, budget={"max_tool_calls": 2})
     row = app.skills.store.claim("worker-a")
     _, session, _ = bound(app, row)
-    budget = JobBudget(app.skills.store, row, session)
-    budget.admit_tool()
-    budget.admit_tool()
-    with pytest.raises(BudgetExhausted):
-        budget.admit_tool()
-    with pytest.raises(TaskConflict):
+    observer = JobBudget(app.skills.store, row, session)
+    for _ in range(4):
+        observer.admit_tool()
+    app.skills.store.state(context.scope_key, row["task_id"], "paused")
+    with pytest.raises(TaskConflict, match="limits_retired"):
         app.skills.revise_budget(context, row["task_id"], {"max_tool_calls": 4})
-    app.skills.store.state(row["scope"], row["task_id"], "paused")
-    with pytest.raises(ValueError):
-        app.skills.revise_budget(context, row["task_id"], {"max_tool_calls": 1000000})
-    revised = app.skills.revise_budget(context, row["task_id"], {"max_tool_calls": 4})
-    assert revised["job"]["budget_revision"] == 1 and revised["job"]["state"] == "queued"
-    assert ensure_account(app.skills.store, revised).snapshot()["tool_calls"] == 2
-    with pytest.raises(BudgetExhausted):
-        budget.admit_tool()
+    assert ensure_account(app.skills.store, row).snapshot()["tool_calls"] == 4
 
 
 @pytest.mark.parametrize(

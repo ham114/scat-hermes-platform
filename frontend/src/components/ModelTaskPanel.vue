@@ -94,7 +94,7 @@ const labels: Record<string, string> = {
   cancelled: '已取消',
   partial: '部分成功',
   running: '执行中',
-  paused: '已暂停，保留进度与预算',
+  paused: '已暂停，保留进度',
   cancel_requested: '正在停止并核实后台状态',
 }
 const groupLabels: Record<string, string> = {
@@ -320,7 +320,7 @@ onUnmounted(() => {
       </details>
       <p v-if="task.run?.error">{{ task.run.error.message }}</p>
       <details v-if="task.skill_job" :open="task.skill_job.state === 'running'">
-        <summary>持久步骤与累计预算</summary>
+        <summary>持久步骤与累计用量</summary>
         <ul v-if="task.skill_job.steps?.length">
           <li v-for="(step, index) in task.skill_job.steps" :key="index">
             {{ operationLabels[step.operation] ?? step.operation }} ·

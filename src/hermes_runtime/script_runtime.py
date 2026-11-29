@@ -86,13 +86,6 @@ class ScriptStore:
                 >= policy.max_records
             ):
                 raise ScriptError("script_receipt_capacity")
-            if (
-                db.execute(
-                    "SELECT count(*) FROM skill_script_runs WHERE scope=? AND run=?", (scope, run)
-                ).fetchone()[0]
-                >= policy.max_runs_per_run
-            ):
-                raise ScriptError("script_run_budget_exhausted")
             identity = uuid4().hex
             db.execute(
                 "INSERT INTO skill_script_runs VALUES(?,?,?,?,?,?,'running',NULL,?,NULL)",
@@ -266,7 +259,7 @@ class ScriptRunner:
                     ):
                         raise ScriptError("script_child_protocol_invalid")
                     calls += 1
-                    if calls > policy.max_tool_calls or expired.is_set():
+                    if expired.is_set():
                         raise ScriptError("script_tool_budget_exhausted")
                     check()
                     self.store.admit_call(

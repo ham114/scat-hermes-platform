@@ -251,35 +251,29 @@ async def test_honcho_delete_sessions_before_workspace_and_confirm_real_resource
     await client.http.aclose()
 
 
-def test_daily_budget_concurrency_restart_failed_charged_and_rollover(tmp_path):
+def test_daily_observation_crosses_old_caps_and_unknown_survives_rollover(tmp_path):
     now = [1700000000]
-    budget = DailyBudget(
-        tmp_path / "budget.sqlite",
-        daily_requests=3,
-        daily_units=1000,
-        lifetime_requests=4,
+    observer = DailyBudget(
+        tmp_path / "usage.sqlite",
+        daily_requests=1,
+        daily_units=1,
+        lifetime_requests=1,
+        lifetime_units=1,
         clock=lambda: now[0],
     )
 
-    def reserve(_):
-        try:
-            identity = budget.reserve("author", b"request", 100)
-            budget.finish(identity, "unknown")
-            return True
-        except ValueError:
-            return False
+    def record(i):
+        identity = observer.reserve("author", str(i).encode(), 100)
+        observer.finish(identity, "unknown")
+        return identity
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        assert sum(pool.map(reserve, range(8))) == 3
-    restarted = DailyBudget(
-        budget.path, daily_requests=3, daily_units=1000, lifetime_requests=4, clock=lambda: now[0]
-    )
-    with pytest.raises(ValueError, match="exhausted"):
-        restarted.reserve("memory", b"r", 1)
+        assert len(set(pool.map(record, range(8)))) == 8
+    reopened = DailyBudget(observer.path, daily_requests=1, daily_units=1, clock=lambda: now[0])
     now[0] += 86400
-    restarted.reserve("trial", b"r", 1)
-    with pytest.raises(ValueError, match="exhausted"):
-        restarted.reserve("trial", b"r", 1)
+    with pytest.raises(ValueError, match="unknown"):
+        reopened.reserve("author", b"0", 100)
+    assert reopened.reserve("trial", b"new", 100)
 
 
 def record(ledger, identity, value):

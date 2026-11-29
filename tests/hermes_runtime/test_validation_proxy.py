@@ -5,7 +5,7 @@ import pytest
 
 from hermes_runtime import validation_campaign
 from hermes_runtime.daily_budget import DailyBudget
-from hermes_runtime.validation_campaign import CampaignExhausted, ValidationCampaign
+from hermes_runtime.validation_campaign import ValidationCampaign
 from hermes_runtime.validation_proxy import validation_reserver
 
 
@@ -29,12 +29,13 @@ def test_native_and_proxy_share_the_same_cap_and_failed_calls_stay_reserved(tmp_
     daily = DailyBudget(tmp_path / "daily.sqlite", validation_reserve=validation_reserver(tmp_path))
     identity = daily.reserve("memory", b"controlled synthetic preference", 20)
     daily.finish(identity, "unknown")
-    with pytest.raises(ValueError, match="validation_campaign_exhausted"):
-        daily.reserve("author", b"next", 20)
-    with pytest.raises(CampaignExhausted):
-        native.reserve(scope, "another_native", 1)
+    daily.reserve("author", b"next", 20)
+    native.reserve(scope, "another_native", 1)
     with sqlite3.connect(tmp_path / "daily.sqlite") as db:
-        assert db.execute("SELECT count(*),state FROM model_calls").fetchone() == (1, "unknown")
+        assert db.execute("SELECT state FROM model_calls ORDER BY id").fetchall() == [
+            ("unknown",),
+            ("reserved",),
+        ]
     (tmp_path / "active.json").write_text(json.dumps({"schema_version": 1, "status": "retired"}))
     daily.reserve("memory", b"ordinary_after_qa_retired", 20)
 

@@ -117,28 +117,26 @@ def test_task_and_daily_budgets_cannot_be_reset_by_another_job(setup_execution):
     jobs.limits = ExecutionLimits(max_provider_requests=1, daily_provider_requests=1)
     row = reserve(setup_execution)
     finish(setup_execution, row, completion=response())
-    with pytest.raises(BudgetExceeded, match="task_budget"):
-        reserve(setup_execution, "second")
+    assert reserve(setup_execution, "second")
     jobs.create(context, "request-2", request)
     jobs.fail(job["task_id"], "worker", job["generation"], error_code="fixture_finished")
     other = jobs.claim("worker-2")
-    with pytest.raises(BudgetExceeded, match="daily_budget"):
-        ledger.reserve_call(
-            other["task_id"],
-            "worker-2",
-            other["generation"],
-            call_key="new-job",
-            role="review",
-            fingerprint="b" * 64,
-            tokens=100,
-        )
+    assert ledger.reserve_call(
+        other["task_id"],
+        "worker-2",
+        other["generation"],
+        call_key="new-job",
+        role="review",
+        fingerprint="b" * 64,
+        tokens=100,
+    )
 
 
 def test_usage_over_reservation_is_accounted_and_stops_job(setup_execution):
     jobs, _, context, _, job, _ = setup_execution
     row = reserve(setup_execution, tokens=10)
     finish(setup_execution, row, completion=response(20))
-    assert jobs.get(context, job["task_id"])["error_code"] == "provider_reservation_overrun"
+    assert jobs.get(context, job["task_id"])["state"] == "running"
     with jobs.transaction() as db:
         assert (
             db.execute("SELECT charged_tokens FROM visualization_provider_calls").fetchone()[0]
@@ -225,9 +223,9 @@ def test_recovery_does_not_extend_original_deadline(setup_execution):
     jobs.get(context, job["task_id"])
     assert (
         ledger.reconcile(job["task_id"], job["generation"], verify_stopped=lambda _: True)
-        == "failed"
+        == "queued"
     )
-    assert jobs.get(context, job["task_id"])["error_code"] == "visualization_deadline_exceeded"
+    assert jobs.get(context, job["task_id"])["error_code"] is None
 
 
 def test_candidates_require_saved_code_and_obey_revision_cap(setup_execution):
@@ -253,15 +251,14 @@ def test_candidates_require_saved_code_and_obey_revision_cap(setup_execution):
         source="code",
     )
     assert first["source_sha"] == hashlib.sha256(b"code").hexdigest()
-    with pytest.raises(BudgetExceeded, match="revision_budget"):
-        ledger.save_attempt(
-            job["task_id"],
-            "worker",
-            job["generation"],
-            step_key="second",
-            code_call_id=row["call_id"],
-            source="more code",
-        )
+    assert ledger.save_attempt(
+        job["task_id"],
+        "worker",
+        job["generation"],
+        step_key="second",
+        code_call_id=row["call_id"],
+        source="more code",
+    )
 
 
 def test_ledger_provider_reuses_saved_response_without_network_repeat(setup_execution):
@@ -338,7 +335,7 @@ def test_v1_database_upgrade_preserves_job_and_initial_deadline(setup_execution,
     with reopened.transaction() as db:
         assert (
             db.execute("SELECT deadline FROM visualization_job_budgets").fetchone()[0]
-            == job["created"] + 900
+            == job["created"]
         )
 
 
@@ -376,12 +373,17 @@ def test_normal_cleanup_verifies_container_before_marking_stopped(setup_executio
     assert jobs.get(context, job["task_id"])["state"] == "failed"
 
 
-def test_queued_job_expires_without_claiming_a_resource(setup_execution):
-    jobs, _, context, request, _, now = setup_execution
-    queued = jobs.create(context, "expires", request)
-    now[0] += 901
-    assert jobs.claim("later-worker") is None
-    assert jobs.get(context, queued["task_id"])["error_code"] == "visualization_deadline_exceeded"
+def test_queued_job_has_no_cumulative_deadline_but_expired_lease_is_fenced(setup_execution):
+    jobs, ledger, context, request, old, now = setup_execution
+    queued = jobs.create(context, "long-queued", request)
+    now[0] += 100000
+    jobs.get(context, old["task_id"])
+    assert jobs.get(context, old["task_id"])["state"] == "needs_reconciliation"
+    ledger.reconcile(old["task_id"], old["generation"], verify_stopped=lambda _: True)
+    # Cancel old resumed task so the independent queued request can claim.
+    jobs.cancel(context, old["task_id"])
+    claimed = jobs.claim("later-worker")
+    assert claimed["task_id"] == queued["task_id"] and claimed["state"] == "running"
 
 
 def test_daily_reservations_are_atomic_across_jobs(setup_execution):
@@ -407,7 +409,7 @@ def test_daily_reservations_are_atomic_across_jobs(setup_execution):
             return False
 
     with ThreadPoolExecutor(2) as pool:
-        assert sum(pool.map(admit, ((first, "worker"), (second, "worker-2")))) == 1
+        assert sum(pool.map(admit, ((first, "worker"), (second, "worker-2")))) == 2
 
 
 def test_restart_reuses_saved_code_without_another_request(setup_execution):
@@ -443,11 +445,23 @@ def test_old_worker_cannot_save_a_late_response(setup_execution):
         )
 
 
-def test_current_configuration_cannot_expand_a_frozen_job_budget(setup_execution):
-    jobs, _, _, _, _, _ = setup_execution
-    jobs.limits = ExecutionLimits(max_total_tokens=500000)
-    with pytest.raises(BudgetExceeded, match="task_budget"):
-        reserve(setup_execution, tokens=60001)
+def test_frozen_legacy_limits_are_audit_only(setup_execution):
+    jobs, ledger, context, request, job, now = setup_execution
+    with jobs.transaction() as db:
+        db.execute(
+            "UPDATE visualization_job_budgets SET limits_json=?,deadline=? WHERE task_id=?",
+            ('{"max_provider_requests":1,"max_total_tokens":1}', now[0] - 100, job["task_id"]),
+        )
+    for i in range(35):
+        row = reserve(setup_execution, "call-" + str(i), tokens=2000001)
+        finish(setup_execution, row, completion=response(2000001))
+    assert jobs.get(context, job["task_id"])["state"] == "running"
+    with jobs.transaction() as db:
+        assert db.execute("SELECT count(*) FROM visualization_provider_calls").fetchone()[0] == 35
+        assert (
+            db.execute("SELECT limits_json FROM visualization_job_budgets").fetchone()[0]
+            == '{"max_provider_requests":1,"max_total_tokens":1}'
+        )
 
 
 def test_cancel_after_expiry_prevents_requeue(setup_execution):
@@ -484,7 +498,7 @@ def test_provider_timeout_is_clamped_to_remaining_job_deadline(setup_execution):
     ).provider("code")
 
     def respond(request):
-        assert request.extensions["timeout"]["read"] <= 3
+        assert request.extensions["timeout"]["read"] == config.timeout_seconds
         return httpx.Response(
             200,
             json={

@@ -20,10 +20,10 @@ async function fill(wrapper: ReturnType<typeof mount>) {
   await wrapper.get('select').setValue('scat-gbar-v23')
 }
 describe('direct forecast preparation', () => {
-  it('emits a versioned point-exact future proposal and reduced budget without confirming it', async () => {
+  it('emits a versioned point-exact future proposal without a project token cap or implicit confirmation', async () => {
     const wrapper = mount(DirectForecastForm, { props: { models } })
     await fill(wrapper)
-    await wrapper.get('[aria-label="保守计量上限"]').setValue(430041)
+    expect(wrapper.find('[aria-label="保守计量上限"]').exists()).toBe(false)
     await wrapper.get('form').trigger('submit')
     expect(wrapper.emitted('prepare')).toEqual([
       [
@@ -35,7 +35,7 @@ describe('direct forecast preparation', () => {
           forecast_origin: 'last_observation',
           horizons_s: [10, 30, 60],
         }),
-        { max_llm_tokens: 430041 },
+        {},
       ],
     ])
     expect(wrapper.emitted('confirm')).toBeUndefined()
@@ -44,7 +44,6 @@ describe('direct forecast preparation', () => {
     ['最后观测点数', 501],
     ['未来时距（秒）', '11,30'],
     ['未来时距（秒）', '30,10'],
-    ['保守计量上限', 1000001],
   ])('rejects invalid %s before sending', async (label, value) => {
     const wrapper = mount(DirectForecastForm, { props: { models } })
     await fill(wrapper)
