@@ -21,6 +21,7 @@ class Honcho:
         self.conclusions = {}
         self.timeout_message = False
         self.timeout_conclusion = False
+        self.context_messages = []
 
     def __call__(self, request):
         path = request.url.path.removeprefix("/v3")
@@ -53,7 +54,13 @@ class Honcho:
             return httpx.Response(201, json=[value])
         if path.endswith("/context"):
             return httpx.Response(
-                200, json={"peer_card": "", "representation": "", "messages": [], "summary": None}
+                200,
+                json={
+                    "peer_card": "",
+                    "representation": "",
+                    "messages": self.context_messages if "/sessions/" in path else [],
+                    "summary": "Honcho session summary" if "/sessions/" in path else None,
+                },
             )
         if path == "/workspaces/list":
             return httpx.Response(200, json={"items": [], "pages": 1})
@@ -114,6 +121,32 @@ async def test_all_user_events_are_delivered_once_without_per_turn_extraction(se
         assert not db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='chart_preferences'"
         ).fetchone()
+    await memory.aclose()
+
+
+@pytest.mark.asyncio
+async def test_honcho_exhaustive_messages_are_archived_without_reentering_turn_context(setup):
+    registry, native, memory, ctx = setup
+    runtime = TurnContextRuntime(registry, memory)
+    sizes = []
+    for count in (20, 100, 140):
+        native.context_messages = [
+            {"id": str(i), "content": "HONCHO_RAW_REPLAY_" + "historical text " * 500}
+            for i in range(count)
+        ]
+        text = "当前原话必须完整保留 " + str(count)
+        request = accept(registry, memory, ctx, text)
+        snapshot = await runtime.build(ctx, text, request)
+        session = snapshot["memory"]["honcho"]["session"]
+        assert session["summary"] == "Honcho session summary"
+        assert "messages" not in session
+        assert session["message_history"]["count"] == count
+        assert session["message_history"]["read_via"] == "memory_control.read_events"
+        assert snapshot["user_message"] == text
+        assert "HONCHO_RAW_REPLAY_" not in json.dumps(snapshot)
+        assert len(native.context_messages) == count
+        sizes.append(len(json.dumps(snapshot)))
+    assert max(sizes) - min(sizes) < 2000
     await memory.aclose()
 
 

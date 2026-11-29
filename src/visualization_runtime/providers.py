@@ -104,6 +104,24 @@ async def complete(
                     404: "endpoint_or_model_not_found",
                     429: "rate_limited",
                 }.get(response.status_code, "provider_http_error")
+                raw_error = bytearray()
+                async for chunk in response.aiter_bytes():
+                    raw_error.extend(chunk)
+                    if len(raw_error) > 32768:
+                        break
+                try:
+                    envelope = json.loads(raw_error)
+                    detail = envelope.get("error", envelope)
+                    error_code = detail.get("code") if isinstance(detail, dict) else None
+                except (ValueError, AttributeError):
+                    error_code = None
+                if isinstance(error_code, str) and error_code.casefold() in {
+                    "arrearage",
+                    "insufficient_balance",
+                    "insufficient_quota",
+                    "accountoverdue",
+                }:
+                    code = "provider_account_unavailable"
                 raise ProviderError(
                     code, status=response.status_code, unknown=response.status_code >= 500
                 )

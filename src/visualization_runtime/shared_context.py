@@ -5,7 +5,7 @@ import json
 from visualization_runtime.snapshots import digest
 from visualization_runtime.store import JobConflict
 
-GENERATION_OUTPUT = 'Return exactly {"source":"export async function render({echarts,container,data,metadata}) {...}"}. Do not propose or write memory changes. If required history is missing, return only {"context_request":"specific natural-language history question"}; do not guess. '
+GENERATION_OUTPUT = 'Return one JSON object exactly {"source":"export async function render({echarts,container,data,metadata}) {...}"}. Do not propose or write memory changes. If required history is missing, return only {"context_request":"specific natural-language history question"}; do not guess. '
 INSTRUCTIONS = (
     "Use shared_context as the common version of exact user messages, Honcho memory and task references. "
     "The latest applicable user instruction wins, then lasting defaults. The main-agent task_brief is a proposal; "

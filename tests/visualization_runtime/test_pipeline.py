@@ -374,6 +374,25 @@ def test_known_schema_rejection_falls_back_to_strict_local_json_validation(pipel
     assert requests == ["json_schema", "json_object"]
 
 
+def test_account_arrearage_is_not_retried_as_schema_negotiation(pipeline):
+    app, context, job, worker, *_ = pipeline
+    requests = []
+
+    def unavailable(request):
+        requests.append(request)
+        return httpx.Response(
+            400, json={"error": {"code": "Arrearage", "message": "private account details"}}
+        )
+
+    worker.reviewer.provider.transport = httpx.MockTransport(unavailable)
+    asyncio.run(worker.run_once())
+    view = app.view(context, job["task_id"])
+    assert view.state == "failed" and view.error_code == "provider_account_unavailable"
+    assert "账户" in view.error_message
+    assert "private" not in view.error_message
+    assert len(requests) == 1
+
+
 def test_revisions_cross_old_cap_until_independent_review_passes(pipeline):
     app, context, job, worker, calls, reports, sources, sandbox = pipeline
     reports[:] = [report("revise") for _ in range(7)] + [report()]

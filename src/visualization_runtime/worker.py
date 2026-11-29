@@ -133,12 +133,21 @@ class VisualizationWorker:
                             + "data is the FULL authorized snapshot object; data.datasets[i].payload contains the original receipt or analysis result. "
                             "Numeric/temporal summaries are validation context, not extra fields added to runtime data. "
                             "The preview may contain only the first 5 elements; operate on the full arrays at runtime. Keep missing values as gaps. "
+                            "Check raw values for null/undefined before numeric conversion or arithmetic: Number(null) and null multiplied by a conversion factor become zero, which invents an observation. "
+                            "Valid numeric counts must agree with full_numeric_summary.count; explicit_nulls are missing observations, not measured zeros. "
                             "Freely choose layouts, transformations, multiple subplots, custom series, labels and annotations to answer the user. "
                             "Visualize only requested quantities. Extra arrays are context, not extra plot requirements; never join unrelated arrays by index without a declared relationship. "
                             "For multiple grids, explicitly set gridIndex on each axis and matching xAxisIndex/yAxisIndex on every series. Use nonoverlapping grids and ensure ALL requested facets are visible on mobile. "
                             "Use actual field names and units, never invent observations or claim complete coverage. Label any transformed or sampled data. "
                             "Use echarts.init(container), setOption, responsive metadata.viewport, Chinese labels and a white background. "
+                            "metadata.viewport is an object with width and height in CSS pixels: desktop 1200x720, mobile 390x640. The container fills that captured canvas; do not assume a taller canvas or resize the container beyond it. "
                             "Reserve enough margins for axes/legend and ensure desktop/mobile legibility. No imports, network, process, DOM outside container, HTML tooltip or animations. "
+                            "For a 390px mobile viewport, use a short heading and put batch/flight identifiers in a separately wrapped caption. "
+                            "Explicitly wrap long title/subtitle/footer text to the available width; a centered long single line can be clipped even when the chart itself fits. "
+                            "Allocate separate vertical bands for bottom tick labels, axis name, color scale/legend and footer; none may cover another. Compute the plot's remaining height after these bands and wrapped headings. "
+                            "For a continuous visualMap, itemWidth is the short bar dimension and itemHeight the long bar dimension before orient rotates it: a horizontal scale still needs a small itemWidth and a larger itemHeight. Do not invert these as CSS width/height. "
+                            "On dense mobile histograms, omit per-bin value labels when they overlap; preserve frequencies in the bar heights and axis. "
+                            "For 16-direction polar charts, prefer short compass labels around the plot and put angle-bin definitions in a separate readable note, rather than crowding both around the circle. "
                             "Prefer at least 12px mobile labels and 16px titles unless the user explicitly requests smaller text; reduce tick density instead of shrinking text to fit. "
                             "Format numeric tick labels to a readable precision, use containLabel or sufficient margins, and keep endpoint labels inside the viewport. "
                             "ECharts formatter values may be scalars or arrays: check their shape, especially markPoint min/max values. Never render undefined/null/NaN text. Avoid unnecessary endpoint labels. Keep title, wrapped subtitle, legend and plots in separate nonoverlapping areas. "
@@ -194,7 +203,14 @@ class VisualizationWorker:
                         )
                         + request.intent
                         + "\n请优先准确完成以上任务，只绘制任务需要的数据，不为未要求的字段增加图表。数据必须来自前述完整授权snapshot；修订时保留正确部分，修复已确认的问题。适用样式偏好："
-                        + canonical(request.preferences or {}),
+                        + canonical(request.preferences or {})
+                        + (
+                            "\n"
+                            + SHARED_GENERATION_OUTPUT
+                            + "Include the complete source string and export function header. Do not return a patch, a continuation fragment, bare JavaScript or Markdown fences."
+                            if request.shared_context is not None
+                            else ""
+                        ),
                     }
                 )
                 prefix = (

@@ -31,6 +31,8 @@ def test_real_provider_payloads_share_frozen_context_and_never_commit_ds_memory(
 
     def code(request):
         body = json.loads(request.content)
+        assert body["response_format"] == {"type": "json_object"}
+        assert "json" in body["messages"][0]["content"].lower()
         observed["ds"] = json.loads(body["messages"][1]["content"])
         return completion(
             json.dumps({"source": "export async function render() {}"}), body["model"]
@@ -39,6 +41,14 @@ def test_real_provider_payloads_share_frozen_context_and_never_commit_ds_memory(
     def review(request):
         body = json.loads(request.content)
         observed["qwen"] = json.loads(body["messages"][1]["content"][0]["text"])
+        import hashlib
+
+        rendered_source = observed["qwen"]["candidate_source"]
+        assert (
+            hashlib.sha256(rendered_source.encode()).hexdigest()
+            == observed["qwen"]["candidate_source_sha256"]
+        )
+        assert rendered_source == "export async function render() {}"
         assert any(part["type"] == "image_url" for part in body["messages"][1]["content"])
         return completion(
             json.dumps(

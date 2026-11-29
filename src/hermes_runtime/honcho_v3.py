@@ -132,6 +132,18 @@ class HonchoV3Client(HonchoClient):
                 params={"peer_target": "user"},
             )
         ).json()
+        # Honcho defaults to an exhaustive session message replay. The unified
+        # coordinator already supplies recent events and authenticated archive
+        # reads; reinserting that replay would duplicate unbounded old history.
+        # Keep Honcho's summary, peer representation/card and source metadata.
+        session_value = dict(session_value)
+        messages = session_value.pop("messages", [])
+        session_value["message_history"] = {
+            "included": False,
+            "available": True,
+            "count": len(messages) if isinstance(messages, list) else None,
+            "read_via": "memory_control.read_events",
+        }
         peer_value = (await self.request("GET", prefix + "/peers/user/context", workspace)).json()
         conclusions = await self.conclusions(workspace)
         return {"session": session_value, "peer": peer_value, "conclusions": conclusions}

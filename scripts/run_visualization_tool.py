@@ -158,7 +158,7 @@ def main():
             result = {
                 "status": "rejected",
                 "error": "visualization_request_unavailable",
-                "message": "查询已有图表任务后再处理；检查数据引用、功能开关和父预算，不自动重复创建。",
+                "message": "查询已有图表任务后再处理；检查数据引用、功能开关和授权，不自动重复创建。",
             }
     print(json.dumps(result, ensure_ascii=False))
 
