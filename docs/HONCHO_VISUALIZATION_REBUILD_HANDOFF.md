@@ -2,7 +2,7 @@
 
 更新日期：2026-11-30，Asia/Shanghai。交接对象：在同一仓库继续实施的新对话。
 
-本次重构统一主 Agent、绘图 DS、审图 Qwen 的会话与记忆来源，解决图卡反馈不进入主对话、已保存偏好被任务说明覆盖、长对话膨胀、父子任务受预算牵连及真实图表交付失败。**R0—R5 已完成；R6候选、迁移演练及门户预检已通过，生产切换与后验进行中。R0/R1证据见第16节，R2/R3真实与回放边界见第17节，R4见第18节，R5真实绘图及审图限制见第19节，R6见第20节。**
+本次重构统一主 Agent、绘图 DS、审图 Qwen 的会话与记忆来源，解决图卡反馈不进入主对话、已保存偏好被任务说明覆盖、长对话膨胀、父子任务受预算牵连及真实图表交付失败。**R0—R6已完成，R6已迁移生产记忆并上线，生产真实后验通过。R0/R1证据见第16节，R2/R3真实与回放边界见第17节，R4见第18节，R5真实绘图及审图限制见第19节，当前生产版本、备份及验收边界以第20节为准。**
 
 本文件是实施入口；历史依据见 [原计划第 18.17 节](AUTONOMOUS_VISUALIZATION_PLAN.md#1817-统一上下文通用记忆与可视化任务重构2026-11-29实施前记录)。发生冲突时，以用户最新要求、本文件及原计划 18.17.6 为准，旧 P0—P6 和早期方案中的预算、图表专属记忆设计仅作历史记录。
 
@@ -582,7 +582,7 @@ Browser技能未列出，按已读取的frontend-testing-debugging使用服务�
 
 **R5验收完成，下一阶段为R6：迁移演练、离线角色镜像、门户预检、生产切换/回滚均未执行；本批不迁移生产记忆。** 继续实施前须重新核对当前分支和服务器状态；用户未要求R6时不要自行切换生产。无关未跟踪图片继续保留。
 
-## 20 R6 迁移与上线（2026-11-30，进行中）
+## 20 R6 迁移与上线（2026-11-30，已完成）
 
 用户明确要求继续完成R6；另明确允许两条已核验旧规则原话（地速默认m/s及高度默认米，含原条件）用于现有官方DeepSeek与阿里云Qwen真实后验。轨迹仍只允许scat20161015_20161021 / 100016的509点及对应PNG；不扩大到其他旧对话或航班。所有测试继续仅在服务器，本机仅编辑/同步/Git及查看证据。
 
@@ -591,14 +591,50 @@ Browser技能未列出，按已读取的frontend-testing-debugging使用服务�
 - 基于 `3b14ed4`，服务器候选 `.tmp/honcho-r6-20261130/candidate/`。生产初始仍为第2节旧版本，8角色healthy；旧21个图任务、49次专业模型调用（3个unknown）、106条旧对话行及13个已发布图均保留。另有旧共享代理24条unknown，保留其回执而非重发。
 - `memory_migration.py` 和 `migrate_unified_memory.py` 提供只读报告及显式apply：先核验原话SHA、用户归属、父图与请求来源，仅导入当前世代有效且explicit的规则。旧聊天副本去重，原生隐藏推理/机器人陈述不作用户证据；旧记录按原始顺序和时间归档且禁止补学，不批量重放到Honcho。沿用用户HMAC、workspace和epoch，继承原revision；不创建另一张语义偏好表。
 - 报告核验3个用户、97条可验证历史输入、2条有效规则，无待人工判定项。稳定source/operation ID及迁移日志支持中断恢复；已有精确Honcho结论复用真实回执，未知写入仅查询核实。单项撤回/整清后不重灌旧规则。
-- 真实迁移演练在生产数据库副本及R2/R3隔离Honcho上执行；归纳worker、外部模型代理关闭，仅调用本机18141的BGE嵌入。2条真实结论确认，重复apply无重复；第二份新副本复用已有真实结论，97条历史未重放，旧任务和unknown保持原样。生产Honcho尚未写入。
+- 真实迁移演练在生产数据库副本及R2/R3隔离Honcho上执行；归纳worker、外部模型代理关闭，仅调用本机18141的BGE嵌入。2条真实结论确认，重复apply无重复；第二份新副本复用已有真实结论，97条历史未重放，旧任务和unknown保持原样。演练阶段没有写生产Honcho，随后实际迁移见20.2。
 - `ReleaseMaintenanceMiddleware` 增加部署环境只读恢复模式：停止后台记忆投递及新写入口，保留历史/产物读取；阻止可能写远端的memory/context读取。它仅由服务端环境控制，不增加用户参数。回滚采用兼容读取和入口维护，保留新增事件/回执，禁止旧备份覆盖新活库。
 - 8个应用角色及独立memory/author/trial共享代理均做断网候选镜像；固定renderer、原生源码及权限pin不变。三个原生角色通过实际pin及无轮次上限适配探针。Compose仅更换镜像、解除旧entrypoint覆盖，并补齐主Agent及专业worker必需的记忆配置/私有挂载；DNS、业务配置、凭据及权限隔离保持。
 - 门户增加仅运维CLI可选的回环候选upstream，正式默认地址不变；拒绝外部主机、凭据、路径等重定向。预检18169门户连接18450真实候选API及迁移副本，未mock业务接口。桌面1280×900及手机390×844的URL/title、非空、无overlay、console、实际旧PNG、来源展开/反馈控件、历史读取、刷新0次POST及无横向溢出通过。有效本人请求200、另一实际身份404，专属记忆路由404，维护写入503。
-- 最终服务器后台 **849 passed、1 skipped、3项既有失败**；三项与R5一致。专项29通过；前端完整check/build通过。源码/接口/页面证据与镜像关联，全部私有配置留服务器0600/0700目录，Browser技能未列出，使用服务器Playwright回退。
+- 最终服务器后台 **849 passed、1 skipped、3项既有失败**；三项与R5一致。专项29通过；前端完整check中186测试、静态检查和build通过。源码/接口/页面证据与镜像关联，全部私有配置留服务器0600/0700目录，Browser技能未列出，使用服务器Playwright回退。
 
-### 20.2 切换及后验待完成
+### 20.2 生产迁移与受控切换
 
-候选已在 `var/deploy/visualization/honcho-r6-20261130/` 形成Compose、镜像、源码及门户制品，尚未改当前入口。下一步在无活动工作窗口暂停入口和旧writer，备份SQLite/产物及Honcho PostgreSQL（按实际容器1000用户访问，不能套用postgres OS用户），校验完整性后执行已核验迁移，启动唯一新路径，并完成生产健康、源码、真实新会话/图卡、数值及页面后验。若新状态已写入而故障，保留新库和回执，进入已验证的只读维护，进行前向修复。
+运行时代码提交 `6bd2e61`，部署配置修复提交 `900ade8`。九个镜像为6bd2e61断网构建并通过实际运行容器源码摘要核验；900ade8只修复运维Compose生成器及契约测试，运行镜像不变，宿主运维辅助源码另有deployment-tool-overlay.json记录。不要把随后文档提交冒充镜像构建提交。
 
-准备证据：服务器 `.tmp/honcho-r6-20261130/` 下baseline.json、migration-report.json、rehearsal{,-v2}-result.json、images.json、image-source-manifest.json、native-pin-probes.json、preflight-api-result.json、browser-qa/preflight-ui-result.json、backend-final.log、migration-tests.log及frontend-check.log。具体生产切换/后验结果待本节收尾，不将准备成功冒充已上线。
+- 在admissions、skill/model/visualization活动任务、专业及共享代理活动调用均为0的窗口，关闭identity门户，停止全部八角色、沙箱、共享代理、Honcho deriver及自动学习调度。Compose默认stop遗漏两个profile角色，显式停止后**重新生成并校验**冷备份；第一次快照保留为pre-seal-snapshot，不冒充最终冷备份。
+- `var/deploy/visualization/honcho-r6-20261130/cold-backup/` 保存50份相关SQLite、图表产物及Honcho PostgreSQL dump，共198个校验文件。SQLite quick_check、产物SHA、pg_restore --list及备份manifest均通过。PG按实际容器1000用户执行pg_dump，未使用不适用的postgres OS用户。原生profile SessionDB未迁移，不把当前备份称为它的迁移前副本。
+- 只读报告SHA `eff99b5a3f2ba9e04c2f76d654c5482df31aa15038c1c42e124005b11e2a3d16` 再核验后apply。97条原始输入归档但禁止补学；生产Honcho两条真实结论分别为高度 `mijI5S9KxQKsD8oIkxt0E`、地速 `DAQm6d7SEdRxI6WhdAqp9`，显式操作均acknowledged。旧表、旧21任务、49专业调用、13产物、106条对话及旧共享代理151条调用原记录完整保留，包含专业3条unknown和共享24条unknown，没有重发或改为成功。
+- 启动八个新应用角色及新共享代理，再恢复Honcho归纳和生产门户。门户制品为 `20261130-honcho-r6-aca46e7bdac0`，前端文件集合SHA `aca46e7bdac0b7dff5abf6f1de82a74840c3d742f862e78de5423e581ff2d1a9`；实际index字节与制品相符。八角色healthy，共享代理18142返回usage_mode=observation_only；固定renderer、原生pin、DNS、凭据和原有权限保护保持。
+- 首个真实后验主运行完整读取509点、选对两个默认单位，但actions的trusted_delegation初始化Honcho时缺失现有签名密钥只读挂载，导致入队拒绝。保留该可见失败，2项服务器部署契约测试通过后，仅补齐actions挂载并重建该容器；新会话新请求成功，不回退或覆盖新库。该挂载也进入Compose生成器，防止后续发布再次遗漏。
+
+| 角色 | 已部署镜像SHA256前缀 |
+| --- | --- |
+| platform / actions | d75c07bd9150 / e90f8cb46e3d |
+| hermes-main / visualization-worker | 8269d099f97f / 142d56420f2b |
+| worker / hermes-worker | 3f00bc888794 / 16491c070398 |
+| hermes-author / author-api | 29a04c618a05 / 9743825ac7bd |
+| memory/author/trial共享代理 | a4b2e5791e64 |
+
+### 20.3 生产真实后验
+
+实际生产identity门户资产与API、真实主Agent、生产Honcho、现有官方DeepSeek、固定Docker及现有官方Qwen全链路运行。浏览器通过服务器令牌保护、仅允许本批新会话和指定消息的临时回环代理进入，生产front key只在代理服务端内存；**没有测试HTTPS密码登录**。HTTPS8444未认证及伪造身份头均401，现有认证配置没有改动。该边界不同于R5隔离候选，也不冒充完整登录链验收。
+
+| 场景 | 真实结果 |
+| --- | --- |
+| 新会话省略两个单位 | thread `9f46f74a-2226-41c3-bd2f-c17c55fb96cb`，首图 `38cfb73593484da9aff10dc493e4eac6`，地速m/s、高度米，两面板509点 |
+| 实际图卡反馈 | 对首图提交蓝橙配色和手机说明调整，回到同一主会话，目标引用完整。初修图 `548a746825304ac1b203bcb7407ca9c3`；逐图查看后继续修底部重叠及随后遗漏的手机轴单位，最终 `225cdba421824180ba4643afd1738967`，桌面/手机均可读，轴单位和蓝橙配色保留 |
+| 再点击新建会话、省略单位 | thread `f8f075b0-3840-4084-bf02-b8ac30b3c605`，初图 `82256582843e4fd3b95a99496ca8552d` 仍为m/s、米；修复底部时间戳裁切后最终 `94e0215631fb468485e53f326e4ce757`，默认及全部数据不变 |
+| 独立数据与单位核验 | 六个已发布版本均在服务器断网审计容器执行实际源码、读取ECharts结果。每份快照的509点与此前授权原始捕获逐点一致；每个面板509个有效观测，地速对原始kt×1852/3600最大误差0.000256667m/s，高度对ft×0.3048最大误差约1.82e-12m。最终两张图的四个PNG逐图查看并核对字节SHA |
+| 召回与持久化频率 | 七个已接纳主轮（含首个入队失败）都实际读取Honcho，available=true，保留两条迁移回执；本批所有绘图及追加样式反馈后仍只有2次remember/acknowledged。普通事件经Honcho消息投递，不逐图新增显式长期规则；99条旧归档/操作事件cancelled，未重放。自然阈值归纳的真实证明沿用17.3，本批没有把显式迁移当成自然归纳 |
+| 同版本、用量及生命周期 | 六份任务与发布manifest的共同上下文SHA一致，当前原话、Honcho来源及目标图保留；运行代码验证DS/Qwen均读取该冻结包。R6未另装原始出站抓包，实际出站逐包通信证明见R5。专业25次真实调用均成功并保存provider usage及model_matches=true，未伪造价格；父回复结束后子任务继续修订、审图及发布，无累计预算拒绝 |
+| 页面、旧读取及权限 | 桌面1280×900、手机390×844最终四组生产页面检查通过：title/URL、非空、无overlay/console错误，真实PNG、来源和反馈入口、历史可读、无横向溢出、刷新0次写入。旧messages/图/PNG本人200，另一实际身份404；工具专属记忆路由404，旧revision提交409并要求刷新，没有独立创建任务 |
+
+Qwen仍会漏检：初修图底部重叠、长时间裁切以及一次手机单位遗漏均曾获得pass，已通过真实追加反馈修到上述最终版本；旧回执保留，没有降低审核门槛或修改为人工pass。一个排版请求在前一主轮活动时明确409、没有run_id，等待空闲后以新请求重提；不是unknown自动重发。旧failed、unknown与本批已知失败/拒绝均保留。跨无关主题、临时覆盖、长历史、撤回/清空和故障矩阵见R2—R5，本批没有在生产重复清空用户记忆。
+
+### 20.4 恢复边界与收尾
+
+stage保存准确旧/新Compose、九镜像完整ID、门户/代理systemd unit、配置、源摘要、迁移报告/回执、冷备份，以及 `compose-readonly.json` / `RECOVERY.md`。只读恢复模式在真实迁移副本和实际候选门户通过：新事件与两条回执可读，写入503，memory/context禁用。**本批没有实际生产回滚或恢复旧数据库**；入队故障采用保留新库的前向修复。后续故障若旧版不兼容，停writer并启用新兼容reader维护，不恢复旧备份覆盖新增事件/回执，不伪造schema，不重新启用双writer。
+
+收尾八角色healthy；生产Honcho API/deriver/DB运行，门户、沙箱、共享模型代理及原自动学习调度均active。临时预检平台、Mongo、候选门户、QA代理和本批重启的R2/R3 API已停止，18169/18179/18450/18455/18340/18342均关闭；隔离数据库及私有证据保留。没有下载密钥、数据库或隐藏推理，仅查看实际PNG证据。两个分支正常快进及原子推送，保留无关未跟踪图片。GitHub旧DNS地址间歇不可达，最终按三个HTTPS DNS解析器一致的当前地址连接，仍保留github.com TLS主机校验，没有改生产DNS或全局Git配置。
+
+准备/测试证据位于服务器 `.tmp/honcho-r6-20261130/`：baseline.json、migration-report.json、rehearsal{,-v2}-result.json、images.json、image-source-manifest.json、native-pin-probes.json、preflight-api-result.json、browser-qa/preflight-ui-result.json、backend-final.log、migration-tests.log、actions-config-tests.log、frontend-check.log。生产证据为post-static.json、live-source-check.json、actions-config-fix.json、final-health-cleanup.json及production-qa下flow.json、numeric-verification.json、state-verification.json、visual-final.json、ui-final-repaired.json和screenshots/；发布stage的final-result.json及rollout-progress.json标记production_postvalidation_complete。
