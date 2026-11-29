@@ -578,6 +578,6 @@ Browser技能未列出，按已读取的frontend-testing-debugging使用服务�
 
 证据位于服务器 `.tmp/honcho-r5-20261129/`：flow.json、real-509-integrity.json、numeric-audit/、numeric-verification.json、histogram-final-verification.json、box-rose-verification.json、heatmap-final-verification.json、communication-evidence.json、long-history{,-fixed}.json、memory-final.json、identity-isolation.json、control-matrix.json、ui-final{,-heatmap}.json、backend-final5.log、shared-contract.log、format.log、lint.log、production-final-health.json、cleanup.json、source-manifest.json及screenshots/。`candidate/var/r5-private/`、`.env`、数据库、真实提示正文仅留服务器私有目录，不进Git，不提交隐藏推理。
 
-收尾停止本批隔离平台、主Agent、绘图worker、来源服务、沙箱、Mongo、Vite，以及为本批重启的R2/R3隔离Honcho API/模型代理；deriver未启动。保留隔离数据库、待物理删除状态、失败/取消/unknown和私有证据。生产8服务的镜像、入口命令和running/healthy状态与批前一致。两分支正常快进同步并原子推送；本机GitHub连接重置时通过服务器独立bare仓库接收本批bundle，未修改生产checkout，没有强推。
+收尾停止本批隔离平台、主Agent、绘图worker、来源服务、沙箱、Mongo、Vite，以及为本批重启的R2/R3隔离Honcho API/模型代理；deriver未启动。保留隔离数据库、待物理删除状态、失败/取消/unknown和私有证据。生产8服务的镜像、入口命令和running/healthy状态与批前一致。两分支正常快进同步并原子推送，没有强推。本机GitHub连接重置，服务器独立bare仓库可校验bundle但无推送认证；最终经现有SSH透明转发GitHub TLS，由本机Git使用现有认证完成推送，TLS主机校验保留、凭据未复制到服务器，也未修改生产checkout。
 
 **R5验收完成，下一阶段为R6：迁移演练、离线角色镜像、门户预检、生产切换/回滚均未执行；本批不迁移生产记忆。** 继续实施前须重新核对当前分支和服务器状态；用户未要求R6时不要自行切换生产。无关未跟踪图片继续保留。
