@@ -11,12 +11,12 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from serve_portal import handler
-
-from hermes_runtime.portal_identity import PortalDirectory, private_key
-
 
 def main():
+    from serve_portal import handler
+
+    from hermes_runtime.portal_identity import PortalDirectory, private_key
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", required=True)
     parser.add_argument("--port", type=int, default=18159)
@@ -24,6 +24,8 @@ def main():
     parser.add_argument("--identities", default="var/deploy/portal/identities.json")
     parser.add_argument("--signing-key", default="var/deploy/portal/keys/signing.key")
     parser.add_argument("--front-key", default="var/deploy/portal/keys/front.key")
+    parser.add_argument("--backend-origin", default="http://127.0.0.1:18120")
+    parser.add_argument("--author-origin", default="http://127.0.0.1:18124")
     args = parser.parse_args()
     release = (ROOT / args.release).resolve()
     assert release.is_relative_to(ROOT / "var/deploy/portal/releases")
@@ -37,7 +39,15 @@ def main():
         front_key=private_key(ROOT, args.front_key),
     )
     http.server.ThreadingHTTPServer(
-        ("127.0.0.1", args.port), handler(release / "dist", None, args.origin, portal=portal)
+        ("127.0.0.1", args.port),
+        handler(
+            release / "dist",
+            None,
+            args.origin,
+            portal=portal,
+            backend_origin=args.backend_origin,
+            author_origin=args.author_origin,
+        ),
     ).serve_forever()
 
 

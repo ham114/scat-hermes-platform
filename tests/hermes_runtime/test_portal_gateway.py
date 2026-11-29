@@ -12,7 +12,7 @@ import pytest
 
 
 @pytest.fixture
-def portal(tmp_path, monkeypatch):
+def portal(tmp_path, monkeypatch, request):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
     import serve_portal
 
@@ -40,7 +40,13 @@ def portal(tmp_path, monkeypatch):
     monkeypatch.setattr(serve_portal.httpx, "Client", Client)
     server = http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0),
-        serve_portal.handler(dist, "server-private-key", "https://portal.example", "HYN"),
+        serve_portal.handler(
+            dist,
+            "server-private-key",
+            "https://portal.example",
+            "HYN",
+            backend_origin=getattr(request, "param", "http://127.0.0.1:18120"),
+        ),
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -62,6 +68,31 @@ def portal(tmp_path, monkeypatch):
     server.shutdown()
     server.server_close()
     thread.join(timeout=3)
+
+
+@pytest.mark.parametrize("portal", ["http://127.0.0.1:18450"], indirect=True)
+def test_preflight_uses_candidate_backend_without_changing_production_default(portal):
+    request, calls = portal
+    assert request("/api/v1/hermes/threads")[0] == 200
+    assert calls[0][1] == "http://127.0.0.1:18450/api/v1/hermes/threads"
+
+
+@pytest.mark.parametrize(
+    "upstream",
+    [
+        "https://example.com",
+        "http://localhost:18450",
+        "http://127.0.0.1:18450/",
+        "http://user@127.0.0.1:18450",
+        "http://127.0.0.1:80",
+    ],
+)
+def test_preflight_cannot_redirect_credentials_to_external_origin(tmp_path, monkeypatch, upstream):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import serve_portal
+
+    with pytest.raises(ValueError, match="portal_requires_private_upstream"):
+        serve_portal.handler(tmp_path, "private", "https://portal.example", backend_origin=upstream)
 
 
 def test_static_history_and_private_paths(portal):

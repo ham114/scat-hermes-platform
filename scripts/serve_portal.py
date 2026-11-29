@@ -28,8 +28,30 @@ def backend_key():
     return value
 
 
-def handler(dist, secret, origin, allowed_user=None, portal=None):
+def handler(
+    dist,
+    secret,
+    origin,
+    allowed_user=None,
+    portal=None,
+    backend_origin="http://127.0.0.1:18120",
+    author_origin="http://127.0.0.1:18124",
+):
     dist = dist.resolve()
+    for upstream in (backend_origin, author_origin):
+        parsed = urlsplit(upstream)
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname != "127.0.0.1"
+            or parsed.username
+            or parsed.password
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or parsed.port is None
+            or not 1024 <= parsed.port <= 65535
+        ):
+            raise ValueError("portal_requires_private_upstream")
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -148,9 +170,9 @@ def handler(dist, secret, origin, allowed_user=None, portal=None):
                 elif not author:
                     headers["Authorization"] = "Bearer " + secret
                 target = (
-                    ("http://127.0.0.1:18124" + self.path.removeprefix("/author-api"))
+                    (author_origin + self.path.removeprefix("/author-api"))
                     if author
-                    else ("http://127.0.0.1:18120" + self.path)
+                    else (backend_origin + self.path)
                 )
                 started = False
                 try:

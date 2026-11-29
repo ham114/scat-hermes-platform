@@ -20,6 +20,7 @@ from service.errors import install_exception_handlers
 from service.hermes_api import router as hermes_router
 from service.materialization_api import router as materialization_router
 from service.model_task_api import router as model_task_router
+from service.release_maintenance import ReleaseMaintenanceMiddleware, read_only_release
 from service.request_context import RequestContextMiddleware
 from service.request_limits import RequestLimitsMiddleware
 from service.scat_api import router as scat_router
@@ -127,7 +128,7 @@ async def lifespan(app: FastAPI):
 
     runtime.turn_context = TurnContextRuntime(registry, memory)
     app.state.memory_runtime = memory
-    if memory:
+    if memory and not read_only_release():
         memory.tasks = app.state.visualization_tasks.jobs
         memory.relay_tasks()
         memory.start()
@@ -146,6 +147,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SCAT Hermes Platform API", version="0.2.0", lifespan=lifespan)
+app.add_middleware(ReleaseMaintenanceMiddleware)
 app.add_middleware(
     RequestLimitsMiddleware,
     max_body_bytes=settings.REQUEST_MAX_BODY_BYTES,

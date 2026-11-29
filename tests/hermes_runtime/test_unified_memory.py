@@ -102,6 +102,216 @@ def accept(registry, memory, context, text):
     return request
 
 
+def legacy_migration_fixture(setup):
+    import sqlite3
+
+    from hermes_runtime.conversation_events import canonical
+    from hermes_runtime.memory_migration import digest
+
+    registry, native, memory, ctx = setup
+    memory.fence(ctx.user_id)
+    path = registry.root if hasattr(registry, "root") else registry.path.parent
+    tasks = path / "legacy-tasks.sqlite"
+    texts = ["以后地速图默认米/秒，除非明确仅本图用节。", "后续高度图默认用米，英尺乘0.3048。"]
+    with memory.connect() as db:
+        db.executescript("""
+        CREATE TABLE chart_memory_state(owner TEXT,revision INTEGER);
+        CREATE TABLE chart_preferences(id TEXT,owner TEXT,epoch INTEGER,confidence TEXT,state TEXT,
+          evidence TEXT,source_artifact TEXT);
+        """)
+        db.execute("INSERT INTO chart_memory_state VALUES(?,2)", (memory.owner(ctx.user_id),))
+        for i, text in enumerate(texts):
+            db.execute(
+                "INSERT INTO chart_preferences VALUES(?,?,1,'explicit','active',?,?)",
+                (str(i), memory.owner(ctx.user_id), text, "parent-" + str(i)),
+            )
+        db.execute(
+            "INSERT INTO memory_outbox(id,owner,epoch,workspace,session,content,kind,state,created,protocol) VALUES('old-unknown',?,1,'old','old','old','correction','unknown',1,1)",
+            (memory.owner(ctx.user_id),),
+        )
+    with sqlite3.connect(tasks) as db:
+        db.executescript("""
+        CREATE TABLE visualization_jobs(task_id TEXT,owner TEXT,thread TEXT,request_id TEXT,request TEXT,request_sha TEXT,created REAL);
+        CREATE TABLE visualization_publications(artifact_id TEXT,owner TEXT,thread TEXT,manifest TEXT,manifest_sha TEXT);
+        CREATE TABLE visualization_dialogue(owner TEXT,thread TEXT,source_id TEXT,role TEXT,content TEXT,content_sha TEXT,at REAL);
+        CREATE TABLE provider_calls(id TEXT,state TEXT);
+        INSERT INTO provider_calls VALUES('paid-unknown','unknown');
+        """)
+        for i, text in enumerate(texts):
+            parent = "parent-" + str(i)
+            request = dict(parent_artifact_id=parent, intent="原图\n用户本次修改要求：" + text)
+            db.execute(
+                "INSERT INTO visualization_publications VALUES(?,?,?,?,?)",
+                (parent, ctx.user_id, ctx.thread_id, "{}", digest({})),
+            )
+            db.execute(
+                "INSERT INTO visualization_jobs VALUES(?,?,?,?,?,?,?)",
+                (
+                    str(i),
+                    ctx.user_id,
+                    ctx.thread_id,
+                    str(uuid4()),
+                    canonical(request),
+                    digest(request),
+                    i + 2,
+                ),
+            )
+        db.execute(
+            "INSERT INTO visualization_dialogue VALUES(?,?,?,'user',?,?,2)",
+            (
+                ctx.user_id,
+                ctx.thread_id,
+                "chart:feedback-0",
+                texts[0],
+                hashlib.sha256(texts[0].encode()).hexdigest(),
+            ),
+        )
+        db.execute(
+            "INSERT INTO visualization_dialogue VALUES(?,?,?,'assistant',?,?,2)",
+            (
+                ctx.user_id,
+                ctx.thread_id,
+                "assistant-only",
+                "以后都用节",
+                hashlib.sha256("以后都用节".encode()).hexdigest(),
+            ),
+        )
+    with registry._connect() as db:
+        text = "请画合成图"
+        db.execute(
+            "INSERT INTO conversation_turns(scope_key,request_id,input,input_sha,status,created_at,output) VALUES(?,?,?,?,?,?,?)",
+            (
+                ctx.scope_key,
+                str(uuid4()),
+                text,
+                hashlib.sha256(text.encode()).hexdigest(),
+                "completed",
+                1,
+                "机器人说以后默认用节",
+            ),
+        )
+    return tasks, texts
+
+
+@pytest.mark.asyncio
+async def test_legacy_migration_is_idempotent_without_replaying_history_or_unknown(setup):
+    import sqlite3
+
+    from hermes_runtime.memory_migration import apply, report
+
+    registry, native, memory, ctx = setup
+    tasks, texts = legacy_migration_fixture(setup)
+    before = tasks.read_bytes()
+    plan = report(registry.path, tasks, memory.path, memory.identity)
+    assert len(plan["events"]) == 3 and len(plan["imports"]) == 2 and not plan["unresolved"]
+    assert not any(v["content"].startswith("机器人") for v in plan["events"])
+    await apply(plan, registry, memory)
+    await memory.drain()
+    await apply(report(registry.path, tasks, memory.path, memory.identity), registry, memory)
+    with registry._connect() as db:
+        assert {
+            v[0]
+            for v in db.execute("SELECT created_at FROM conversation_events WHERE actor='user'")
+        } == {1, 2, 3}
+    assert tasks.read_bytes() == before
+    assert not native.messages
+    values = await memory.client.conclusions(memory.workspace(memory.owner(ctx.user_id), 1))
+    assert {v["content"] for v in values} == set(texts)
+    assert len([v for v in native.calls if v[1].endswith("/conclusions")]) == 2
+    assert memory.fence(ctx.user_id)["revision"] == 2
+    with memory.connect() as db:
+        assert (
+            db.execute("SELECT state FROM memory_outbox WHERE id='old-unknown'").fetchone()[0]
+            == "unknown"
+        )
+    with sqlite3.connect(tasks) as db:
+        assert db.execute("SELECT state FROM provider_calls").fetchone()[0] == "unknown"
+    assert registry.legacy_events(ctx) == []
+    await memory.aclose()
+
+
+@pytest.mark.asyncio
+async def test_migration_lost_remote_receipt_reconciles_without_second_create(setup):
+    from hermes_runtime.memory_migration import apply, report
+
+    registry, native, memory, ctx = setup
+    tasks, _texts = legacy_migration_fixture(setup)
+    native.timeout_conclusion = True
+    await apply(report(registry.path, tasks, memory.path, memory.identity), registry, memory)
+    assert len([v for v in native.calls if v[1].endswith("/conclusions")]) == 2
+    with memory.connect() as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM memory_operations WHERE state='acknowledged'"
+            ).fetchone()[0]
+            == 2
+        )
+    await memory.aclose()
+
+
+@pytest.mark.asyncio
+async def test_migration_excludes_old_epoch_and_never_reimports_after_clear(setup):
+    from hermes_runtime.memory_migration import apply, report
+
+    registry, native, memory, ctx = setup
+    tasks, texts = legacy_migration_fixture(setup)
+    with memory.connect() as db:
+        db.execute("UPDATE chart_preferences SET epoch=0 WHERE id='1'")
+    plan = report(registry.path, tasks, memory.path, memory.identity)
+    assert len(plan["excluded"]) == 1 and len(plan["imports"]) == 1
+    await apply(plan, registry, memory)
+    memory.forget(ctx.user_id)
+    memory.settings(ctx.user_id, True)
+    await apply(plan, registry, memory)
+    values = await memory.client.conclusions(memory.workspace(memory.owner(ctx.user_id), 2))
+    assert values == []
+    assert len([v for v in native.calls if v[1].endswith("/conclusions")]) == 1
+    await memory.aclose()
+
+
+@pytest.mark.asyncio
+async def test_migration_blocks_unverified_source_before_remote_write(setup):
+    from hermes_runtime.memory_migration import apply, report
+
+    registry, native, memory, ctx = setup
+    tasks, _texts = legacy_migration_fixture(setup)
+    with memory.connect() as db:
+        db.execute("UPDATE chart_preferences SET evidence='并非用户说过的话' WHERE id='1'")
+    plan = report(registry.path, tasks, memory.path, memory.identity)
+    assert len(plan["unresolved"]) == 1
+    with pytest.raises(ValueError, match="migration_plan_unverified"):
+        await apply(plan, registry, memory)
+    assert native.calls == []
+    await memory.aclose()
+
+
+@pytest.mark.asyncio
+async def test_migration_reuses_exact_existing_honcho_receipts_with_events(setup, monkeypatch):
+    from hermes_runtime.memory_migration import apply, report
+
+    registry, native, memory, ctx = setup
+    tasks, texts = legacy_migration_fixture(setup)
+    workspace = memory.workspace(memory.owner(ctx.user_id), 1)
+    for text in texts:
+        await memory.client.remember(workspace, ctx.thread_id, text)
+
+    async def exists(_workspace):
+        return True
+
+    monkeypatch.setattr(memory.client, "exists", exists)
+    before = len([v for v in native.calls if v[1].endswith("/conclusions")])
+    await apply(report(registry.path, tasks, memory.path, memory.identity), registry, memory)
+    assert len([v for v in native.calls if v[1].endswith("/conclusions")]) == before
+    with registry._connect() as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM conversation_events WHERE kind='memory.operation'"
+            ).fetchone()[0]
+            == 2
+        )
+    await memory.aclose()
+
+
 @pytest.mark.asyncio
 async def test_all_user_events_are_delivered_once_without_per_turn_extraction(setup):
     registry, native, memory, ctx = setup
