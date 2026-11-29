@@ -140,14 +140,16 @@ def test_native_brief_and_current_question_are_preserved_separately(pipeline, tm
         registry.reserve_request(context, request, hashlib.sha256(text.encode()).hexdigest(), text)
         registry.bind(context, request, "run_" + str(index))
         registry.finish_run(context, "run_" + str(index))
+    from hermes_runtime.turn_context import TurnContextRuntime
+
+    asyncio.run(TurnContextRuntime(registry).build(context, "改为104362", request))
     raw = trusted_delegation(registry, context, "run_1")
     brief = "绘制104362高度随时间折线图，数值换算为米，保留采样范围；不要增加速度面板"
     job = create(app, context, refs, brief, **raw)
-    finish(app, context, worker, job)
-    packet = job["request"].delegation
-    assert job["request"].intent == packet.task_brief == brief
-    assert packet.user_message == "改为104362"
-    assert [item.content for item in packet.history] == ["高度图改成米"]
+    packet = job["request"].shared_context
+    assert job["request"].intent == packet["task_brief"] == brief
+    assert packet["user_message"] == "改为104362"
+    assert [item["content"] for item in packet["recent_events"]] == ["高度图改成米"]
     with pytest.raises(LookupError):
         trusted_delegation(registry, ExecutionContext("other", context.thread_id), "run_1")
     with registry._connect() as db:

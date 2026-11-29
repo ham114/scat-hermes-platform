@@ -11,6 +11,7 @@ from visualization_runtime.contracts import ReviewResult
 from visualization_runtime.ledger_provider import LedgerProvider
 from visualization_runtime.model_evidence import dataset_rows, snapshot_preview
 from visualization_runtime.providers import ProviderError
+from visualization_runtime.shared_context import INSTRUCTIONS as SHARED_INSTRUCTIONS
 from visualization_runtime.snapshots import digest
 from visualization_runtime.store import JobConflict, canonical
 
@@ -18,6 +19,7 @@ REVIEW_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
+        "context_request": {"type": "string"},
         "decision": {"type": "string", "enum": ["pass", "revise", "reject"]},
         "issues": {
             "type": "array",
@@ -201,7 +203,9 @@ class ImageReviewer:
                 else None
             )
         text = canonical(evidence)
-        if len(text.encode()) > (32000 if request.delegation else 18000):
+        if request.shared_context is None and len(text.encode()) > (
+            32000 if request.delegation else 18000
+        ):
             raise JobConflict("review_evidence_too_large")
         parts = [{"type": "text", "text": text}]
         image_reservation = 0
@@ -240,6 +244,12 @@ class ImageReviewer:
                         "Preference values may preserve natural-language conditions, not only unit codes; "
                         "evaluate their meaning and do not invent scope fields. "
                         if request.delegation
+                        else ""
+                    )
+                    + (
+                        SHARED_INSTRUCTIONS
+                        + " If required historical evidence is missing, set context_request to a precise question and decision=revise with a concrete issue; do not guess."
+                        if request.shared_context is not None
                         else ""
                     )
                     + "Inspect EVERY supplied viewport. Check task coverage, actual data correspondence, units, misleading scales, missing data, label overlap, legibility, color and preferences. "

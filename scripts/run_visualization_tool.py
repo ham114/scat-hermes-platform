@@ -90,6 +90,7 @@ async def invoke(payload):
         parent_budget_path=path(parent_budget_path) if parent_budget_path else None,
         read_only=True,
         execution_credentials=False,
+        honcho_context=True,
     )
     if operation == "list_visualization_sources":
         return {"status": "ok", "data": await app.sources(context, registry)}
@@ -123,13 +124,13 @@ async def invoke(payload):
 
 
 def trusted_delegation(registry, context, run_id):
-    raw = registry.original_question(context, run_id)
-    history = registry.delegation_history(context, run_id)
-    return {
-        "user_message": raw,
-        "conversation": history,
-        "source_turn_id": history[-1]["source_id"],
-    }
+    from hermes_runtime.turn_context import TurnContextRuntime
+    from hermes_runtime.unified_memory import configured
+
+    memory = configured(ROOT, registry)
+    context_runtime = TurnContextRuntime(registry, memory)
+    request = registry.request_for_run(context, run_id)
+    return {"shared_context": context_runtime.load(context, request)}
 
 
 def memory_token(app, context, args):

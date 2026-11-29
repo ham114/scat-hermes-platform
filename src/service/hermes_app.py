@@ -56,19 +56,24 @@ async def lifespan(app: FastAPI):
     except OSError:
         raise RuntimeError("Hermes internal service key is not available") from None
     from hermes_runtime.autonomy_config import load_autonomy
-    from hermes_runtime.honcho_memory import MemoryRuntime
+    from hermes_runtime.unified_memory import UnifiedMemoryRuntime
 
     autonomy = load_autonomy(ROOT)
-    memory = MemoryRuntime(ROOT, autonomy.memory) if autonomy and autonomy.memory.enabled else None
+    registry = RunRegistry(
+        state_file,
+        workspace_root=ROOT,
+        max_active_per_owner=settings.HERMES_MAX_ACTIVE_PER_USER,
+        max_active_total=settings.HERMES_MAX_ACTIVE_TOTAL,
+    )
+    memory = (
+        UnifiedMemoryRuntime(ROOT, autonomy.memory, registry=registry)
+        if autonomy and autonomy.memory.enabled
+        else None
+    )
     runtime = HermesHTTPRuntime(
         settings.HERMES_BASE_URL,
         key,
-        RunRegistry(
-            state_file,
-            workspace_root=ROOT,
-            max_active_per_owner=settings.HERMES_MAX_ACTIVE_PER_USER,
-            max_active_total=settings.HERMES_MAX_ACTIVE_TOTAL,
-        ),
+        registry,
         results=ToolResultStore(
             project_path(settings.HERMES_RESULT_STATE_FILE), workspace_root=ROOT
         ),
@@ -115,10 +120,16 @@ async def lifespan(app: FastAPI):
         parent_budget_path=Path(parent_budget_path) if parent_budget_path else None,
         read_only=True,
         execution_credentials=False,
-        preferences=memory.charts if memory else None,
+        preferences=None,
+        honcho_context=True,
     )
+    from hermes_runtime.turn_context import TurnContextRuntime
+
+    runtime.turn_context = TurnContextRuntime(registry, memory)
     app.state.memory_runtime = memory
     if memory:
+        memory.tasks = app.state.visualization_tasks.jobs
+        memory.relay_tasks()
         memory.start()
     try:
         async with business_lifespan(app):
@@ -141,7 +152,7 @@ app.add_middleware(
     max_concurrency=settings.REQUEST_MAX_CONCURRENCY,
 )
 app.add_middleware(RequestContextMiddleware, slow_request_ms=settings.OBSERVABILITY_SLOW_REQUEST_MS)
-from service.ownership import TrustedIdentityMiddleware
+from service.ownership import TrustedIdentityMiddleware  # noqa: E402
 
 app.add_middleware(TrustedIdentityMiddleware)
 install_exception_handlers(app)
@@ -150,13 +161,13 @@ for business_router in [analysis_router, materialization_router, scat_router, ua
 app.include_router(hermes_router)
 app.include_router(model_task_router)
 app.include_router(workflow_router)
-from service.visualization_api import router as visualization_router
+from service.visualization_api import router as visualization_router  # noqa: E402
 
 app.include_router(visualization_router)
-from service.memory_api import router as memory_router
+from service.memory_api import router as memory_router  # noqa: E402
 
 app.include_router(memory_router)
-from service.diagnostics_api import router as diagnostics_router
+from service.diagnostics_api import router as diagnostics_router  # noqa: E402
 
 app.include_router(diagnostics_router)
 

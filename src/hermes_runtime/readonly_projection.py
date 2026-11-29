@@ -107,6 +107,16 @@ class ReadonlyInputProjection:
         self.store, self.scope = store, scope
 
     def __call__(self, kwargs):
+        extra = kwargs.get("extra_body")
+        if isinstance(extra, dict) and "messages" in extra:
+            projected = self(
+                {
+                    **kwargs,
+                    "messages": extra["messages"],
+                    "extra_body": {k: v for k, v in extra.items() if k != "messages"},
+                }
+            )
+            return kwargs | {"extra_body": extra | {"messages": projected["messages"]}}
         messages = kwargs.get("messages")
         if not isinstance(messages, list):
             return kwargs

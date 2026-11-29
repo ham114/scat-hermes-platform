@@ -72,8 +72,12 @@ def settings(body: Settings, owner: Owner, memory: Memory):
 
 
 @router.post("/corrections", status_code=202)
-def corrections(body: Correction, owner: Owner, memory: Memory):
+async def corrections(body: Correction, owner: Owner, memory: Memory):
     try:
+        if getattr(memory, "unified", False):
+            return await memory.correct_async(
+                owner, body.content, body.request_id, epoch=body.epoch, revision=body.revision
+            )
         return memory.correct(
             owner, body.content, body.request_id, epoch=body.epoch, revision=body.revision
         )

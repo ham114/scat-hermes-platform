@@ -19,6 +19,16 @@ from visualization_runtime.providers import ProviderError
 from visualization_runtime.publication import Publisher
 from visualization_runtime.review import ImageReviewer, numeric_summary, preview, temporal_summary
 from visualization_runtime.sandbox import RenderError
+from visualization_runtime.shared_context import (
+    GENERATION_OUTPUT as SHARED_GENERATION_OUTPUT,
+)
+from visualization_runtime.shared_context import (
+    INSTRUCTIONS as SHARED_INSTRUCTIONS,
+)
+from visualization_runtime.shared_context import (
+    generated_source,
+    validate_context,
+)
 from visualization_runtime.snapshots import digest
 from visualization_runtime.store import JobConflict, canonical
 
@@ -80,10 +90,13 @@ class VisualizationWorker:
         jobs, task_id, generation = self.app.jobs, claimed["task_id"], claimed["generation"]
         context = ExecutionContext(claimed["owner"], claimed["thread"])
         while True:
-            refresh(self.app, context, task_id, worker, generation)
+            current_request = jobs.get(context, task_id)["request"]
+            validate_context(self.app.snapshots.workspace_root, context, current_request)
+            if current_request.shared_context is None:
+                refresh(self.app, context, task_id, worker, generation)
             from visualization_runtime.preference_extraction import resolve
 
-            if jobs.get(context, task_id)["request"].delegation is None:
+            if current_request.delegation is None and current_request.shared_context is None:
                 await resolve(self, context, task_id, worker, generation)
             job = jobs.get(context, task_id)
             if job["state"] != "running" or job["generation"] != generation:
@@ -121,7 +134,9 @@ class VisualizationWorker:
                         **model_context(request),
                     }
                 )
-                if len(evidence.encode()) > (32000 if request.delegation else 18000):
+                if request.shared_context is None and len(evidence.encode()) > (
+                    32000 if request.delegation else 18000
+                ):
                     raise JobConflict("code_context_too_large")
                 messages = [
                     {
@@ -129,10 +144,16 @@ class VisualizationWorker:
                         "content": (
                             (
                                 "Write JavaScript for fixed ECharts 6.1.0. "
-                                + GENERATION_OUTPUT
-                                + INSTRUCTIONS
-                                if request.delegation
-                                else "Write JavaScript for fixed ECharts 6.1.0. Return only export async function render({echarts,container,data,metadata}). "
+                                + SHARED_GENERATION_OUTPUT
+                                + SHARED_INSTRUCTIONS
+                                if request.shared_context is not None
+                                else (
+                                    "Write JavaScript for fixed ECharts 6.1.0. "
+                                    + GENERATION_OUTPUT
+                                    + INSTRUCTIONS
+                                    if request.delegation
+                                    else "Write JavaScript for fixed ECharts 6.1.0. Return only export async function render({echarts,container,data,metadata}). "
+                                )
                             )
                             + "data is the FULL authorized snapshot object; data.datasets[i].payload contains the original receipt or analysis result. "
                             "Numeric/temporal summaries are validation context, not extra fields added to runtime data. "
@@ -191,7 +212,11 @@ class VisualizationWorker:
                 messages.append(
                     {
                         "role": "user",
-                        "content": "本次原始绘图任务：\n"
+                        "content": (
+                            "主Agent任务建议（不能覆盖共同快照中的用户原话）：\n"
+                            if request.shared_context is not None
+                            else "本次原始绘图任务：\n"
+                        )
                         + request.intent
                         + "\n请优先准确完成以上任务，只绘制任务需要的数据，不为未要求的字段增加图表。数据必须来自前述完整授权snapshot；修订时保留正确部分，修复已确认的问题。适用样式偏好："
                         + canonical(request.preferences or {}),
@@ -210,10 +235,25 @@ class VisualizationWorker:
                     messages=messages,
                     reserved_tokens=reserve,
                     max_tokens=8192,
-                    json_object=request.delegation is not None,
+                    json_object=request.delegation is not None
+                    or request.shared_context is not None,
                 )
+                if request.shared_context is not None:
+                    try:
+                        query = json.loads(completion.content)
+                    except ValueError:
+                        query = {}
+                    if isinstance(query, dict) and set(query) == {"context_request"}:
+                        from visualization_runtime.context_query import supplement
+
+                        await supplement(
+                            self.app, context, task_id, worker, generation, query["context_request"]
+                        )
+                        continue
                 source = extract_source(
-                    parse_generation(completion.content, request).source
+                    generated_source(completion.content)
+                    if request.shared_context is not None
+                    else parse_generation(completion.content, request).source
                     if request.delegation
                     else completion.content
                 )
@@ -261,6 +301,13 @@ class VisualizationWorker:
             render = self.launcher.read(render_id)
             if job["phase"] == "reviewing":
                 report = await self.reviewer.review(job, worker, render, snapshot)
+                if request.shared_context is not None and report.get("context_request"):
+                    from visualization_runtime.context_query import supplement
+
+                    await supplement(
+                        self.app, context, task_id, worker, generation, report["context_request"]
+                    )
+                    continue
                 if report["decision"] == "pass":
                     jobs.transition(
                         task_id, worker, generation, expected_phase="reviewing", phase="publishing"
@@ -318,8 +365,17 @@ class VisualizationWorker:
                     else "visualization_execution_failed"
                 )
                 self.app.jobs.fail(job["task_id"], worker, job["generation"], error_code=code)
+                if code == "context_query_outcome_unknown":
+                    with self.app.jobs.transaction() as db:
+                        db.execute(
+                            "UPDATE visualization_jobs SET state='needs_reconciliation',resume_phase='failed' WHERE task_id=?",
+                            (job["task_id"],),
+                        )
                 current = self.app.jobs.get(context, job["task_id"])
-            if current["state"] == "needs_reconciliation":
+            if (
+                current["state"] == "needs_reconciliation"
+                and current["error_code"] != "context_query_outcome_unknown"
+            ):
                 try:
                     self.ledger.reconcile(
                         job["task_id"],

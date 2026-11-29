@@ -309,6 +309,7 @@ async def create_run(thread_id: UUID, body: RunInput, runtime: Runtime, owner: O
             await _poll(runtime, context, active)
         except HermesRuntimeError as exc:
             return _error(exc)
+    memory_fence = runtime.memory.fence(owner) if getattr(runtime.memory, "unified", False) else {}
     digest = hashlib.sha256(body.message.encode()).hexdigest()
     try:
         await asyncio.to_thread(
@@ -318,6 +319,9 @@ async def create_run(thread_id: UUID, body: RunInput, runtime: Runtime, owner: O
             digest,
             body.message,
             target,
+            memory_fence.get("epoch"),
+            memory_fence.get("revision"),
+            memory_fence.get("enabled"),
         )
     except (ThreadBusyError, RequestConflictError):
         raise HTTPException(409, "Thread is busy or request payload changed") from None

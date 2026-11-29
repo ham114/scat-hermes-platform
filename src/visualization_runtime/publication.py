@@ -61,6 +61,9 @@ class Publisher:
         if old:
             return self.get(context, old["artifact_id"])
         request = job["request"]
+        from visualization_runtime.shared_context import validate_context
+
+        validate_context(self.snapshots.workspace_root, context, request)
         snapshot = self.snapshots.load(context, request.snapshot_id, request.snapshot_sha256)
         render = self.launcher.read(render_id)
         with self.jobs.transaction() as db:
@@ -68,6 +71,7 @@ class Publisher:
             from visualization_runtime.preferences import assert_current
 
             assert_current(db, self.jobs, current)
+            validate_context(self.snapshots.workspace_root, context, request, db=db)
             if current["phase"] != "publishing":
                 raise JobConflict("publication_phase_required")
             ExecutionLedger(self.jobs)._budget(db, current)
@@ -106,7 +110,7 @@ class Publisher:
             if not saved.model_matches:
                 raise JobConflict("review_model_mismatch")
             actual = parse_review(saved.content)
-            if actual.model_dump(mode="json") != {
+            if actual.model_dump(mode="json", exclude={"context_request"}) != {
                 key: review[key] for key in ("decision", "issues", "checked_viewports")
             }:
                 raise JobConflict("review_content_changed")
@@ -163,6 +167,7 @@ class Publisher:
             "render_id": render_id,
             "render_sha256": digest(render),
             "review_id": review["review_id"],
+            "shared_context_sha256": request.shared_context_sha256,
             "review_sha256": digest(review),
             "runtime_image": render["runtime_image"],
             "files": {name: hashlib.sha256(raw).hexdigest() for name, raw in blobs.items()},
@@ -170,6 +175,7 @@ class Publisher:
         with self.jobs.transaction() as db:
             current = self.jobs._fence(db, task_id, worker, generation)
             assert_current(db, self.jobs, current)
+            validate_context(self.snapshots.workspace_root, context, request, db=db)
             ExecutionLedger(self.jobs)._budget(db, current)
             self._snapshot_access(db, context, request.snapshot_id, require_unexpired=True)
             # The frozen request and copied evidence cannot change during this

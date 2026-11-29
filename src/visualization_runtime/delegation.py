@@ -183,6 +183,13 @@ def snapshot_setup(
 
 
 def model_context(request):
+    if request.shared_context is not None:
+        if digest(request.shared_context) != request.shared_context_sha256:
+            raise JobConflict("shared_context_integrity_failed")
+        return {
+            "shared_context": request.shared_context,
+            "context_sha256": request.shared_context_sha256,
+        }
     if request.delegation is None:
         return {}
     context = request.delegation.model_dump(

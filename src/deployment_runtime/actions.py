@@ -17,6 +17,7 @@ SCRIPTS = {
     "steps": "run_model_step_tool.py",
     "workflows": "run_workflow_tool.py",
     "visualizations": "run_visualization_tool.py",
+    "memory": "run_memory_tool.py",
 }
 
 
@@ -54,6 +55,7 @@ def allowed(role, namespace, payload):
             (namespace == "tasks" and operation in TASK_TOOLS)
             or (namespace == "workflows" and operation in CONTROLS)
             or (namespace == "visualizations" and operation in VISUALIZATION_TOOLS)
+            or (namespace == "memory" and operation == "memory_control")
         )
     return (
         role == "worker"

@@ -67,6 +67,11 @@ class HermesHTTPRuntime:
         self.registry = registry
         self.results = results
         self.memory = memory
+        from hermes_runtime.turn_context import TurnContextRuntime
+
+        self.turn_context = (
+            TurnContextRuntime(registry, memory) if getattr(memory, "unified", False) else None
+        )
         self._client = httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
             transport=transport,
@@ -148,7 +153,16 @@ class HermesHTTPRuntime:
             raise TypeError("A stable UUID request_id is required")
         key = context.scope_key + ":" + str(request_id)
         body = {"input": message}
-        if self.memory is not None:
+        if self.turn_context is not None:
+            try:
+                if self.memory:
+                    self.memory.relay_events()
+                snapshot = await self.turn_context.build(context, message, request_id)
+            except ValueError:
+                raise HermesRuntimeError("memory_request_conflict") from None
+            body["instructions"] = self.turn_context.instructions(snapshot)
+            body["conversation_history"] = self.turn_context.history(snapshot)
+        elif self.memory is not None:
             try:
                 instructions = await self.memory.prepare(context, message, request_id)
             except ValueError:

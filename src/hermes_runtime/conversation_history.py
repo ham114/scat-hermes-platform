@@ -208,6 +208,10 @@ class ConversationHistory:
                 (context.scope_key, data["run_id"]),
             ).fetchone()
             if final and final[2] == "completed" and final[1]:
+                source_epoch = db.execute(
+                    "SELECT memory_epoch,memory_revision,memory_enabled FROM conversation_events WHERE owner=? AND thread_id=? AND source_ref=?",
+                    (context.user_id, context.thread_id, "request:" + final[0]),
+                ).fetchone()
                 self._append_event(
                     db,
                     context,
@@ -216,6 +220,11 @@ class ConversationHistory:
                     "main",
                     final[1],
                     "reply:" + data["run_id"],
+                    memory_epoch=source_epoch[0] if source_epoch else 0,
+                    memory_revision=source_epoch[1] if source_epoch else None,
+                    memory_enabled=bool(source_epoch[2])
+                    if source_epoch and source_epoch[2] is not None
+                    else None,
                 )
             if status == "failed":
                 from hermes_runtime.run_failures import public_failure

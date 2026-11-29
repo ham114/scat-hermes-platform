@@ -7,6 +7,10 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 
+class UnresolvedModelCall(ValueError):
+    pass
+
+
 class DailyBudget:
     def __init__(
         self,
@@ -37,6 +41,12 @@ class DailyBudget:
             db.execute("""CREATE TABLE IF NOT EXISTS model_campaigns(
                 id TEXT PRIMARY KEY, base_id INTEGER NOT NULL, max_requests INTEGER NOT NULL,
                 max_units INTEGER NOT NULL, expires_at REAL NOT NULL)""")
+            if "usage_reported" not in {
+                row[1] for row in db.execute("PRAGMA table_info(model_calls)")
+            }:
+                db.execute(
+                    "ALTER TABLE model_calls ADD COLUMN usage_reported INTEGER NOT NULL DEFAULT 0"
+                )
             if campaign is not None:
                 if (
                     set(campaign) != {"id", "max_requests", "max_units", "expires_at"}
@@ -113,11 +123,38 @@ class DailyBudget:
                 (day, role, self.clock(), units, hashlib.sha256(raw).hexdigest()),
             ).lastrowid
 
+    def observe(self, role, raw, maximum, *, protect_unknown=False):
+        """Record a request without daily/lifetime/campaign admission limits."""
+        if role not in {"memory", "author", "trial"} or type(maximum) is not int or maximum < 1:
+            raise ValueError("invalid_observation")
+        day = datetime.fromtimestamp(self.clock(), timezone(timedelta(hours=8))).date().isoformat()
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            fingerprint = hashlib.sha256(raw).hexdigest()
+            if (
+                protect_unknown
+                and db.execute(
+                    "SELECT 1 FROM model_calls WHERE role=? AND request_sha=? AND state IN ('reserved','unknown')",
+                    (role, fingerprint),
+                ).fetchone()
+            ):
+                raise UnresolvedModelCall("upstream_outcome_unknown")
+            return db.execute(
+                "INSERT INTO model_calls(day,role,created,reserved,request_sha,state) VALUES(?,?,?,?,?,'reserved')",
+                (day, role, self.clock(), len(raw) + maximum + 32, hashlib.sha256(raw).hexdigest()),
+            ).lastrowid
+
     def finish(self, identity, state, usage=None):
         usage = usage or {}
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(
-                "UPDATE model_calls SET state=?,input_tokens=?,output_tokens=? "
+                "UPDATE model_calls SET state=?,input_tokens=?,output_tokens=?,usage_reported=? "
                 "WHERE id=? AND state='reserved'",
-                (state, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), identity),
+                (
+                    state,
+                    usage.get("prompt_tokens", 0),
+                    usage.get("completion_tokens", 0),
+                    int(bool(usage)),
+                    identity,
+                ),
             )

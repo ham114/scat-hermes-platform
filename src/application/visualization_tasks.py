@@ -95,7 +95,25 @@ class VisualizationTasks:
         user_message=None,
         conversation=(),
         source_turn_id=None,
+        shared_context=None,
     ):
+        if shared_context is not None:
+            from visualization_runtime.shared_context import freeze_task
+
+            parent = self._admission(parent_run_id)
+            return await self.prepare(
+                context,
+                body.request_id,
+                intent=body.intent,
+                references=body.data_refs,
+                preferences_sha256=digest({}),
+                preferences={},
+                parent=parent,
+                admission_sha=digest(
+                    {"body": body.model_dump(mode="json"), "context": shared_context}
+                ),
+                context_setup=freeze_task(shared_context, body.intent),
+            )
         from visualization_runtime.preferences import extract
 
         parent = self._admission(parent_run_id)
@@ -162,7 +180,39 @@ class VisualizationTasks:
         user_message=None,
         conversation=(),
         source_turn_id=None,
+        shared_context=None,
     ):
+        if shared_context is not None:
+            from visualization_runtime.shared_context import freeze_task
+
+            parent = self._admission(parent_run_id)
+            manifest = self.publisher.get(context, artifact_id)
+            original = self.jobs.get(context, manifest["task_id"])["request"]
+            self.snapshots.load(context, original.snapshot_id, original.snapshot_sha256)
+            request = original.model_copy(
+                update={
+                    "intent": body.feedback,
+                    "delegation": None,
+                    "parent_artifact_id": artifact_id,
+                    "parent_version": manifest["version"],
+                    "preferences": {},
+                    "preferences_sha256": digest({}),
+                }
+            )
+            return self.jobs.create(
+                context,
+                body.request_id,
+                request,
+                parent=parent,
+                admission_sha=digest(
+                    {
+                        "body": body.model_dump(mode="json"),
+                        "artifact": artifact_id,
+                        "context": shared_context,
+                    }
+                ),
+                context_setup=freeze_task(shared_context, body.feedback, target=artifact_id),
+            )
         import json
 
         from visualization_runtime.preferences import extract, setup, task_type
@@ -294,7 +344,11 @@ class VisualizationTasks:
             artifact_id=row[0] if row else None,
             parent_artifact_id=request.parent_artifact_id,
             version=(request.parent_version or 0) + 1,
-            context_revision=request.delegation.revision if request.delegation else None,
+            context_revision=request.shared_context["revision"]
+            if request.shared_context is not None
+            else request.delegation.revision
+            if request.delegation
+            else None,
             context_sha256=packet.get("context_sha256"),
             memory_outcome=outcome,
         )
@@ -408,6 +462,7 @@ def create_visualization_tasks(
     read_only=False,
     preferences=None,
     execution_credentials=True,
+    honcho_context=True,
 ):
     from visualization_runtime.settings import ConfigurationError
     from visualization_runtime.snapshots import SnapshotStore
@@ -430,7 +485,7 @@ def create_visualization_tasks(
         task_state, workspace_root=root, limits=settings.execution_limits()
     )
     snapshots = SnapshotStore(jobs, root / settings.artifact_root, workspace_root=root)
-    if preferences is None:
+    if preferences is None and not honcho_context:
         from visualization_runtime.preferences import configured
 
         preferences = configured(root)

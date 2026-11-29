@@ -189,6 +189,9 @@ class RunRegistry(ConversationHistory, ConversationEvents):
         payload_sha256: str,
         message=None,
         target=None,
+        memory_epoch=None,
+        memory_revision=None,
+        memory_enabled=None,
     ):
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -220,6 +223,9 @@ class RunRegistry(ConversationHistory, ConversationEvents):
                     message,
                     "request:" + request_id,
                     target_artifact_id=(target or {}).get("target_artifact_id"),
+                    memory_epoch=memory_epoch,
+                    memory_revision=memory_revision,
+                    memory_enabled=memory_enabled,
                 )
             known = conn.execute(
                 "SELECT 1 FROM runtime_runs WHERE scope_key=? AND request_id=?",

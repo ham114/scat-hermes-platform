@@ -70,11 +70,23 @@ class VisualizationRequest(Contract):
     )
     parent_artifact_id: Identity | None = None
     parent_version: int | None = Field(default=None, ge=1)
-    preferences_round: int = Field(default=0, ge=0, le=100)
+    preferences_round: int = Field(default=0, ge=0)
     delegation: DelegationContext | None = None
+    shared_context: dict | None = None
+    shared_context_sha256: Digest | None = None
 
     @model_validator(mode="after")
     def consistent_references(self):
+        if self.shared_context is not None:
+            raw = json.dumps(
+                self.shared_context,
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            if hashlib.sha256(raw.encode()).hexdigest() != self.shared_context_sha256:
+                raise ValueError("shared context digest mismatch")
         if self.preferences is not None:
             raw = json.dumps(
                 self.preferences,
@@ -173,12 +185,15 @@ class ReviewIssue(Contract):
 
 
 class ReviewResult(Contract):
+    context_request: str | None = None
     decision: Literal["pass", "revise", "reject"]
     issues: tuple[ReviewIssue, ...] = Field(default=(), max_length=30)
     checked_viewports: tuple[Viewport, ...] = Field(min_length=1, max_length=2)
 
     @model_validator(mode="after")
     def consistent_decision(self):
+        if self.context_request and self.decision == "pass":
+            raise ValueError("missing context cannot pass review")
         if len(set(self.checked_viewports)) != len(self.checked_viewports):
             raise ValueError("duplicate reviewed viewport")
         if self.decision == "pass" and any(

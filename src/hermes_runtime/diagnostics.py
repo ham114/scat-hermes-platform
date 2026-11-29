@@ -120,7 +120,16 @@ def summary(value):
     failure = describe_failure(value)
     if failure:
         result["error"] = failure
-    for key in ("status", "operation", "result_id", "payload_sha256", "artifact_id", "task_id"):
+    for key in (
+        "status",
+        "operation",
+        "result_id",
+        "payload_sha256",
+        "artifact_id",
+        "task_id",
+        "context_id",
+        "outbound_sha256",
+    ):
         item = value.get(key)
         if (
             isinstance(item, str)
@@ -140,6 +149,8 @@ def summary(value):
         "gap_s",
         "max_ground_speed_mps",
         "max_vertical_rate_mps",
+        "revision",
+        "messages",
     ):
         item = value.get(key)
         if type(item) in (int, float) and math.isfinite(item):

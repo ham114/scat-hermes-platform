@@ -10,14 +10,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 
-def create_app():
+def create_app(*, ledger_path=None):
     import httpx
     from dotenv import dotenv_values
     from fastapi import FastAPI, Request
     from fastapi.responses import JSONResponse, StreamingResponse
 
     from hermes_runtime.autonomy_config import private_text
-    from hermes_runtime.daily_budget import DailyBudget
+    from hermes_runtime.daily_budget import DailyBudget, UnresolvedModelCall
     from hermes_runtime.skills import checked_path
     from hermes_runtime.validation_proxy import validation_reserver
 
@@ -26,7 +26,7 @@ def create_app():
     campaign_path = os.environ.get("SCAT_MODEL_CAMPAIGN_FILE")
     campaign = json.loads(checked_path(ROOT, campaign_path).read_text()) if campaign_path else None
     budget = DailyBudget(
-        ROOT / "var/autonomy/budget/state.sqlite",
+        ledger_path or ROOT / "var/autonomy/budget/state.sqlite",
         campaign=campaign,
         validation_reserve=validation_reserver(ROOT),
         **policy,
@@ -70,10 +70,18 @@ def create_app():
             maximum = body.pop("max_completion_tokens", body.get("max_tokens", 4096))
             if type(maximum) is not int or maximum < 1:
                 raise ValueError("invalid_output_bound")
-            body["max_tokens"] = min(maximum, 8192)
+            body["max_tokens"] = maximum if role == "memory" else min(maximum, 8192)
             body["model"], body["thinking"] = "deepseek-flash", {"type": "disabled"}
             canonical = json.dumps(body, ensure_ascii=False).encode()
-            identity = budget.reserve(role, canonical, body["max_tokens"])
+            identity = (
+                budget.observe(role, canonical, body["max_tokens"], protect_unknown=True)
+                if role == "memory"
+                else budget.reserve(role, canonical, body["max_tokens"])
+            )
+        except UnresolvedModelCall:
+            return JSONResponse(
+                {"error": {"message": "upstream_outcome_unknown", "automatic_replay": False}}, 503
+            )
         except (ValueError, TypeError, KeyError):
             return JSONResponse({"error": {"message": "invalid_request_or_budget_exhausted"}}, 429)
         client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(120, connect=10))
@@ -86,6 +94,12 @@ def create_app():
                     headers={"Authorization": "Bearer " + key},
                 ),
                 stream=True,
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            budget.finish(identity, "connect_failed")
+            await client.aclose()
+            return JSONResponse(
+                {"error": {"message": "upstream_connection_failed", "outcome_unknown": False}}, 502
             )
         except httpx.HTTPError:
             budget.finish(identity, "unknown")

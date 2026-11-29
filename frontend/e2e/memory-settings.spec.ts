@@ -86,6 +86,20 @@ test('Honcho memory UI distinguishes queued corrections and confirmed deletion',
   await page.getByRole('button', { name: '提交更正', exact: true }).click()
   await expect(page.getByText(/不代表召回内容已经更新/)).toBeVisible()
   await expect(page.getByText(/待处理 ·/)).toBeVisible()
+  rows[0]!.state = 'unknown'
+  await page.getByRole('button', { name: '刷新状态' }).click()
+  await expect(page.getByText(/结果待核实 ·/)).toBeVisible()
+  rows[0]!.state = 'acknowledged'
+  await page.getByRole('button', { name: '刷新状态' }).click()
+  await expect(page.getByText(/记忆服务已确认存储 ·/)).toBeVisible()
+  await page.screenshot({
+    path: resolve(process.env.SCAT_VIS_QA_DIR || tmpdir(), `memory-ack-${info.project.name}.png`),
+    fullPage: false,
+    scale: 'css',
+  })
+  rows[0]!.state = 'revoked'
+  await page.getByRole('button', { name: '刷新状态' }).click()
+  await expect(page.getByText(/已撤销 ·/)).toBeVisible()
   await page.getByRole('button', { name: '自动学习', exact: true }).click()
   await expect(page.getByText(/调度进程未核实/)).toBeVisible()
   await expect(page.getByRole('link', { name: '查看草稿与试跑' })).toHaveAttribute(

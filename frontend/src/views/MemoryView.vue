@@ -26,6 +26,8 @@ const labels: Record<string, string> = {
   pending: '待处理',
   sending: '发送中',
   sent: '已提交记忆服务',
+  acknowledged: '记忆服务已确认存储',
+  revoked: '已撤销',
   unknown: '结果待核实',
   cancelled: '已取消',
 }

@@ -57,6 +57,27 @@ def messages_for(call, payload):
     ]
 
 
+def test_deepseek_extra_body_keeps_verified_projection_and_full_receipt(tmp_path):
+    store = ToolResultStore(tmp_path / "receipts.sqlite", workspace_root=tmp_path)
+    context = ExecutionContext("alice", "thread")
+    payload = page(0)
+    receipt = store.put(
+        context.scope_key, "run_fixture", "call-1", "get_scat_track_points", payload
+    )
+    original = {
+        "messages": [],
+        "extra_body": {
+            "messages": messages_for("call-1", payload),
+            "thinking": {"type": "disabled"},
+        },
+    }
+    projected = ReadonlyInputProjection(store, context.scope_key)(original)
+    assert projected["messages"] == []
+    assert "verified_receipt_summary" in projected["extra_body"]["messages"][-1]["content"]
+    assert store.get(context.scope_key, "run_fixture", receipt["result_id"])["result"] == payload
+    assert "verified_receipt_summary" not in original["extra_body"]["messages"][-1]["content"]
+
+
 def test_509_points_remain_full_in_snapshot_while_all_model_requests_fit_budget(tmp_path):
     context = ExecutionContext("alice", "conversation")
     store = ToolResultStore(tmp_path / "results.sqlite", workspace_root=tmp_path)

@@ -33,6 +33,9 @@ class ConversationEvents:
           scope_key TEXT NOT NULL,request_id TEXT NOT NULL,envelope TEXT NOT NULL,
           PRIMARY KEY(scope_key,request_id));
         """)
+        for name, decl in [("memory_revision", "INTEGER"), ("memory_enabled", "INTEGER")]:
+            if name not in {row[1] for row in db.execute("PRAGMA table_info(conversation_events)")}:
+                db.execute("ALTER TABLE conversation_events ADD COLUMN " + name + " " + decl)
 
     def _append_event(
         self,
@@ -47,6 +50,8 @@ class ConversationEvents:
         target_artifact_id=None,
         task_id=None,
         memory_epoch=None,
+        memory_revision=None,
+        memory_enabled=None,
     ):
         from hermes_runtime.registry import RequestConflictError
 
@@ -62,6 +67,16 @@ class ConversationEvents:
         if old:
             if tuple(old) != values:
                 raise RequestConflictError("Event source changed")
+            if memory_epoch is not None:
+                db.execute(
+                    "UPDATE conversation_events SET memory_epoch=?,memory_revision=?,memory_enabled=? WHERE event_id=? AND memory_epoch IS NULL",
+                    (
+                        memory_epoch,
+                        memory_revision,
+                        None if memory_enabled is None else int(memory_enabled),
+                        identity,
+                    ),
+                )
             return identity
         db.execute(
             "INSERT INTO conversation_events(event_id,owner,thread_id,request_id,kind,actor,content,content_sha,source_ref,target_artifact_id,task_id,memory_epoch,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -82,6 +97,10 @@ class ConversationEvents:
             ),
         )
         db.execute("INSERT INTO conversation_event_outbox(event_id) VALUES(?)", (identity,))
+        db.execute(
+            "UPDATE conversation_events SET memory_revision=?,memory_enabled=? WHERE event_id=?",
+            (memory_revision, None if memory_enabled is None else int(memory_enabled), identity),
+        )
         return identity
 
     def list_events(self, context, *, after=0, limit=100):
@@ -112,7 +131,18 @@ class ConversationEvents:
         return json.loads(row[0]) if row else {}
 
     def append_task_event(
-        self, context, task_id, source_ref, kind, content, *, request_id="", artifact_id=None
+        self,
+        context,
+        task_id,
+        source_ref,
+        kind,
+        content,
+        *,
+        request_id="",
+        artifact_id=None,
+        memory_epoch=None,
+        memory_revision=None,
+        memory_enabled=None,
     ):
         self.require_thread(context.user_id, context.thread_id)
         if kind not in {"task.state", "artifact.published"}:
@@ -129,6 +159,9 @@ class ConversationEvents:
                 source_ref,
                 task_id=task_id,
                 target_artifact_id=artifact_id,
+                memory_epoch=memory_epoch,
+                memory_revision=memory_revision,
+                memory_enabled=memory_enabled,
             )
 
     def legacy_events(self, context, jobs=None):

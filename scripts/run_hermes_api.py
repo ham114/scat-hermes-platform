@@ -11,6 +11,8 @@ import secrets
 import signal
 import sqlite3
 import sys
+import time
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -406,6 +408,8 @@ async def serve(args) -> None:
             "后台独立模型负责自由编码、容器绘制和审图；你不能自行宣称审核通过。"
             "用户修改图时先 list_visualizations 确认目标，再 revise_visualization，保留旧版本。不要轮询等待或重复创建。"
         )
+    if args.profile == "scat-main" and not args.background_job:
+        config["platform_toolsets"]["api_server"].append("scat_memory")
     config_path = home / "config.yaml"
     if not specification and config_path.exists() and json.loads(config_path.read_text()) != config:
         raise RuntimeError("Existing runtime profile differs; use a separate workspace home")
@@ -661,6 +665,30 @@ async def serve(args) -> None:
             allowed_tools.add(schema["name"])
         skill_guard.controls = skill_guard.controls | VISUALIZATION_TOOLS
 
+    memory_bridge = None
+    if args.profile == "scat-main" and not args.background_job:
+        from tools.registry import registry as native_registry
+
+        from hermes_runtime.memory_bridge import MEMORY_TOOLS, MemoryBridge
+
+        memory_bridge = MemoryBridge(
+            "/home/h3c/anaconda3/envs/scat-agent/bin/python",
+            ROOT / "scripts/run_memory_tool.py",
+            env=vis_env if visualization_enabled else os.environ.copy(),
+            timeout=120,
+        )
+        for schema in memory_bridge.schemas():
+            native_registry.register(
+                name=schema["name"],
+                toolset="scat_memory",
+                schema=schema,
+                handler=memory_bridge.handler(schema["name"]),
+                execution_timeout=120,
+            )
+            allowed_tools.add(schema["name"])
+        if skill_guard is not None:
+            skill_guard.controls = skill_guard.controls | MEMORY_TOOLS
+
     task_bridge = None
     if args.with_model_tasks:
         from tools.registry import registry as native_registry
@@ -909,6 +937,57 @@ async def serve(args) -> None:
                     skill_bridge,
                     input_projection=ReadonlyInputProjection(results, scope)
                     if args.profile == "scat-main" and not args.background_job
+                    else None,
+                )
+            if memory_bridge is not None:
+                memory_bridge.bind(agent.session_id, scope, run_id)
+            if run_id and scope and args.profile == "scat-main" and not args.background_job:
+                from hermes_runtime.diagnostics import record as record_projection
+                from hermes_runtime.native_context import attach_turn_context
+                from hermes_runtime.readonly_projection import ReadonlyInputProjection
+                from hermes_runtime.registry import RunRegistry
+                from hermes_runtime.turn_context import TurnContextRuntime
+                from hermes_runtime.unified_memory import configured
+
+                context_registry = RunRegistry(
+                    inside_workspace(
+                        ROOT
+                        / (
+                            os.environ.get("HERMES_STATE_FILE")
+                            or values.get("HERMES_STATE_FILE")
+                            or "var/platform/hermes-bindings.sqlite"
+                        )
+                    ),
+                    workspace_root=ROOT,
+                )
+                with closing(context_registry._connect()) as db:
+                    admission = db.execute(
+                        "SELECT a.request_id,o.owner_id FROM runtime_admissions a JOIN runtime_admission_owners o USING(scope_key) WHERE a.scope_key=?",
+                        (scope,),
+                    ).fetchone()
+                if admission is None:
+                    raise ValueError("trusted_turn_context_required")
+                trusted_context = context_registry.require_scope(admission[1], scope)
+                turn_runtime = TurnContextRuntime(
+                    context_registry, configured(ROOT, context_registry)
+                )
+                attach_turn_context(
+                    agent,
+                    lambda: turn_runtime.load(trusted_context, admission[0]),
+                    input_projection=ReadonlyInputProjection(results, scope),
+                    on_projected=lambda receipt: record_projection(
+                        "node",
+                        scope,
+                        run_id,
+                        "context:" + receipt["outbound_sha256"],
+                        "统一上下文出站",
+                        state="completed",
+                        started=time.time(),
+                        output=receipt,
+                        kind="context",
+                    ),
+                    on_finished=(lambda: memory_bridge.finish_session(agent.session_id))
+                    if memory_bridge
                     else None,
                 )
             if knowledge_operation is not None:
