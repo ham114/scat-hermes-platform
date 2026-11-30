@@ -638,3 +638,13 @@ stage保存准确旧/新Compose、九镜像完整ID、门户/代理systemd unit�
 收尾八角色healthy；生产Honcho API/deriver/DB运行，门户、沙箱、共享模型代理及原自动学习调度均active。临时预检平台、Mongo、候选门户、QA代理和本批重启的R2/R3 API已停止，18169/18179/18450/18455/18340/18342均关闭；隔离数据库及私有证据保留。没有下载密钥、数据库或隐藏推理，仅查看实际PNG证据。两个分支正常快进及原子推送，保留无关未跟踪图片。GitHub旧DNS地址间歇不可达，最终按三个HTTPS DNS解析器一致的当前地址连接，仍保留github.com TLS主机校验，没有改生产DNS或全局Git配置。
 
 准备/测试证据位于服务器 `.tmp/honcho-r6-20261130/`：baseline.json、migration-report.json、rehearsal{,-v2}-result.json、images.json、image-source-manifest.json、native-pin-probes.json、preflight-api-result.json、browser-qa/preflight-ui-result.json、backend-final.log、migration-tests.log、actions-config-tests.log、frontend-check.log。生产证据为post-static.json、live-source-check.json、actions-config-fix.json、final-health-cleanup.json及production-qa下flow.json、numeric-verification.json、state-verification.json、visual-final.json、ui-final-repaired.json和screenshots/；发布stage的final-result.json及rollout-progress.json标记production_postvalidation_complete。
+
+## 21 图卡更换数据范围与采样修复（2026-11-30，验证中）
+
+用户要求调查最新两次绘图失败，并去除可能的100点限制。实际会话 `6bb0d679-bedc-49a5-b50f-15a74b4f8b61` 最近两轮为“绘制此轨迹的200-300点，其他要求不变”和“对整体轨迹509个点进行采样，每5个点进行一次采样，同样的绘制要求”。实际读取分别为序号200–299共100点，以及序号0、5至505共102点；两轮均未入队，没有专业模型调用，不是渲染或审图失败。
+
+根因是两条请求都绑定图卡 `b074d3fda60441ce990f86f1f8079ff1`。桥接代码要求有图卡目标时只能revise，但revise固定旧快照；Agent换区间/采样后正确使用create和新回执，反被trusted_visualization_target_mismatch挡住，再被通用错误描述为引用/授权问题。生产已有509点完整图及箱线图成功，100只是get_scat_track_points单页上限，不是绘图总点数上限。
+
+修复保留服务端图卡目标绑定：create在有目标时先核验旧图归属，再用新数据快照生成关联新版本，冻结共同上下文中的目标，保留旧图作为版本/样式来源；revise的错误目标拒绝及新回执权限、SHA、撤权、幂等继续有效。不新增用户scope或模型可选目标字段。工具说明明确换区间/采样使用create，未限定范围时分页读取完整轨迹，不能擅自只取前100点；单页技术边界保持。
+
+服务器专项33通过，覆盖真实桥接调用下100/102/509/1500点、版本发布、重复请求、原图不变、跨用户/会话及错误目标。完整后台855通过、1跳过、3项原有失败；第一次完整运行缺少077 umask导致6个既有私钥夹具权限错误，纠正运行环境后消失，未放松私钥检查。八角色候选镜像断网构建并校验，固定renderer不变。真实DS/Docker/Qwen验证在生产状态副本中仅使用已获准100016轨迹和合成上下文，不发送生产记忆；上线及最终后验尚待收尾。

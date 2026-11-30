@@ -99,6 +99,10 @@ class VisualizationTasks:
             from visualization_runtime.shared_context import freeze_task
 
             parent = self._admission(parent_run_id)
+            target = shared_context.get("target", {}).get("target_artifact_id")
+            # The selected card is a trusted lineage/style reference. A new
+            # authorized data snapshot must not be replaced by its old input.
+            manifest = self.publisher.get(context, target) if target else None
             return await self.prepare(
                 context,
                 body.request_id,
@@ -110,7 +114,9 @@ class VisualizationTasks:
                 admission_sha=digest(
                     {"body": body.model_dump(mode="json"), "context": shared_context}
                 ),
-                context_setup=freeze_task(shared_context, body.intent),
+                context_setup=freeze_task(shared_context, body.intent, target=target),
+                parent_artifact_id=target,
+                parent_version=manifest["version"] if manifest else None,
             )
         raise JobConflict("shared_user_context_required")
 
@@ -274,6 +280,8 @@ class VisualizationTasks:
         admission_sha=None,
         preference_options=None,
         context_setup=None,
+        parent_artifact_id=None,
+        parent_version=None,
     ):
         snapshot = await self.snapshots.capture(
             context, request_id, references, receipts=self.receipts, artifacts=self.artifacts
@@ -284,6 +292,8 @@ class VisualizationTasks:
             snapshot_sha256=snapshot["payload_sha256"],
             preferences_sha256=preferences_sha256,
             preferences=preferences,
+            parent_artifact_id=parent_artifact_id,
+            parent_version=parent_version,
         )
         return self.jobs.create(
             context,

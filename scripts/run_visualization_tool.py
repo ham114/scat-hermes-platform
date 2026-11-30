@@ -28,11 +28,11 @@ def schemas():
 
     return {
         "create_visualization": (
-            "根据实际 data_refs 委派自主绘图。intent应是结合相关对话后的完整任务说明，保留仍适用的指标、单位和用户约定，不能只转发最后一句；作用范围通过自然语言说明，不添加scope参数。换数据时重新查询并使用新的真实引用，不添加未要求的指标。先用list_visualization_sources取得kind/source_id/run_id/payload_sha256；不传代码。只表示入队，审核后才交付。request_id使用唯一UUID，重试保留原号。",
+            "根据实际 data_refs 委派自主绘图。intent应是结合相关对话后的完整任务说明，保留仍适用的指标、单位和用户约定，不能只转发最后一句；作用范围通过自然语言说明，不添加scope参数。换数据范围、采样或航班时重新查询并使用新的真实引用；即使从图卡进入也使用create，服务端会保留所选旧图的版本和样式来源。不添加未要求的指标。单页100点不是绘图总点数上限；用户未限定区间或采样时，依据pagination继续取完目标轨迹。先用list_visualization_sources取得kind/source_id/run_id/payload_sha256；不传代码。只表示入队，审核后才交付。request_id使用唯一UUID，重试保留原号。",
             CreateVisualization,
         ),
         "revise_visualization": (
-            "按用户反馈委派修改指定artifact_id图表。feedback应结合相关对话说明本轮完整修改要求；仅本次、以后默认等含义用自然语言表达。新版本保留旧图和原数据，换航班等数据变化使用create并取得新数据引用。保持request_id幂等，不自行填写审核结论。",
+            "按用户反馈委派修改指定artifact_id图表。feedback应结合相关对话说明本轮完整修改要求；仅本次、以后默认等含义用自然语言表达。新版本保留旧图和原数据，换区间、采样或航班等数据变化使用create并取得新数据引用，服务端仍绑定所选旧图。保持request_id幂等，不自行填写审核结论。",
             Revise,
         ),
         "get_visualization_status": (
@@ -72,7 +72,7 @@ async def invoke(payload):
     if operation in {"create_visualization", "revise_visualization"} and target.get(
         "target_artifact_id"
     ):
-        if operation != "revise_visualization" or args.artifact_id != target["target_artifact_id"]:
+        if operation == "revise_visualization" and args.artifact_id != target["target_artifact_id"]:
             raise ValueError("trusted_visualization_target_mismatch")
     delegation = {}
     if operation in {"create_visualization", "revise_visualization"}:

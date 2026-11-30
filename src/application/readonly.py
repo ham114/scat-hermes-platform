@@ -53,7 +53,10 @@ READ_ONLY_TOOLS = {
         "查询批次总体概况、航班/轨迹统计及机型与航线分布；由确定性业务代码计算。",
     ),
     "get_scat_track_points": ReadOnlySpec(
-        BoundedTrackInput, "分页读取标准化轨迹点，默认20点、最多100点；普通问答优先使用摘要。"
+        BoundedTrackInput,
+        "分页读取标准化轨迹点，每页默认20点、最多100点，100是单页大小而非轨迹或绘图总量上限。"
+        "绘图未明确限定区间或采样时，使用pagination.next_start继续读取完整目标轨迹；"
+        "明确区间/采样按用户要求保留，不擅自缩成前100点。普通问答优先使用摘要。",
     ),
     "inspect_scat_collection_data_quality": ReadOnlySpec(
         BatchQualityInput, "按指定批次统计六特征数据质量；首阶段不允许全库扫描。", timeout=60
