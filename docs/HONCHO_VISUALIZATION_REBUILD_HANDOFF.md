@@ -2,7 +2,7 @@
 
 更新日期：2026-11-30，Asia/Shanghai。交接对象：在同一仓库继续实施的新对话。
 
-本次重构统一主 Agent、绘图 DS、审图 Qwen 的会话与记忆来源，解决图卡反馈不进入主对话、已保存偏好被任务说明覆盖、长对话膨胀、父子任务受预算牵连及真实图表交付失败。**R0—R6已完成，R6已迁移生产记忆并上线，生产真实后验通过。R0/R1证据见第16节，R2/R3真实与回放边界见第17节，R4见第18节，R5真实绘图及审图限制见第19节，当前生产版本、备份及验收边界以第20节为准。**
+本次重构统一主 Agent、绘图 DS、审图 Qwen 的会话与记忆来源，解决图卡反馈不进入主对话、已保存偏好被任务说明覆盖、长对话膨胀、父子任务受预算牵连及真实图表交付失败。**R0—R6已完成，R6已迁移生产记忆并上线，生产真实后验通过。R0/R1证据见第16节，R2/R3真实与回放边界见第17节，R4见第18节，R5真实绘图及审图限制见第19节，R6上线见第20节；随后图卡换数据热修复及当前运行版本见第21节。**
 
 本文件是实施入口；历史依据见 [原计划第 18.17 节](AUTONOMOUS_VISUALIZATION_PLAN.md#1817-统一上下文通用记忆与可视化任务重构2026-11-29实施前记录)。发生冲突时，以用户最新要求、本文件及原计划 18.17.6 为准，旧 P0—P6 和早期方案中的预算、图表专属记忆设计仅作历史记录。
 
@@ -639,7 +639,7 @@ stage保存准确旧/新Compose、九镜像完整ID、门户/代理systemd unit�
 
 准备/测试证据位于服务器 `.tmp/honcho-r6-20261130/`：baseline.json、migration-report.json、rehearsal{,-v2}-result.json、images.json、image-source-manifest.json、native-pin-probes.json、preflight-api-result.json、browser-qa/preflight-ui-result.json、backend-final.log、migration-tests.log、actions-config-tests.log、frontend-check.log。生产证据为post-static.json、live-source-check.json、actions-config-fix.json、final-health-cleanup.json及production-qa下flow.json、numeric-verification.json、state-verification.json、visual-final.json、ui-final-repaired.json和screenshots/；发布stage的final-result.json及rollout-progress.json标记production_postvalidation_complete。
 
-## 21 图卡更换数据范围与采样修复（2026-11-30，验证中）
+## 21 图卡更换数据范围与采样修复（2026-11-30，已上线）
 
 用户要求调查最新两次绘图失败，并去除可能的100点限制。实际会话 `6bb0d679-bedc-49a5-b50f-15a74b4f8b61` 最近两轮为“绘制此轨迹的200-300点，其他要求不变”和“对整体轨迹509个点进行采样，每5个点进行一次采样，同样的绘制要求”。实际读取分别为序号200–299共100点，以及序号0、5至505共102点；两轮均未入队，没有专业模型调用，不是渲染或审图失败。
 
@@ -647,4 +647,16 @@ stage保存准确旧/新Compose、九镜像完整ID、门户/代理systemd unit�
 
 修复保留服务端图卡目标绑定：create在有目标时先核验旧图归属，再用新数据快照生成关联新版本，冻结共同上下文中的目标，保留旧图作为版本/样式来源；revise的错误目标拒绝及新回执权限、SHA、撤权、幂等继续有效。不新增用户scope或模型可选目标字段。工具说明明确换区间/采样使用create，未限定范围时分页读取完整轨迹，不能擅自只取前100点；单页技术边界保持。
 
-服务器专项33通过，覆盖真实桥接调用下100/102/509/1500点、版本发布、重复请求、原图不变、跨用户/会话及错误目标。完整后台855通过、1跳过、3项原有失败；第一次完整运行缺少077 umask导致6个既有私钥夹具权限错误，纠正运行环境后消失，未放松私钥检查。八角色候选镜像断网构建并校验，固定renderer不变。真实DS/Docker/Qwen验证在生产状态副本中仅使用已获准100016轨迹和合成上下文，不发送生产记忆；上线及最终后验尚待收尾。
+服务器专项33通过，覆盖真实桥接调用下100/102/509/1500点、版本发布、重复请求、原图不变、跨用户/会话及错误目标。完整后台855通过、1跳过、3项原有失败；第一次完整运行缺少077 umask导致6个既有私钥夹具权限错误，纠正运行环境后消失，未放松私钥检查。八角色候选镜像断网构建并校验，固定renderer不变。原生角色镜像按实际职责校验源码，不为不执行应用层的原生Python额外安装pydantic-settings。
+
+运行修复提交 `d81f98b1a501f40eb0799ee0c98ee72c532f64c3` 已上线。八角色镜像前缀：platform b7980fdfdea3、actions de4cbdb673ae、hermes-main 02c7cb1d0d94、visualization-worker ded968530a3b、worker 7dc27851ce19、hermes-worker ad0fd068bc06、hermes-author 1a16913bd859、author-api 99de766a5915。实际运行容器四个覆盖文件SHA与候选一致，新工具契约已生效，八角色healthy。仅替换镜像/相关宿主源码，Compose业务环境、凭据、DNS、固定renderer、门户制品及Honcho配置保持。
+
+在无活动主轮/后台任务窗口暂停入口和八角色，保存8份SQLite冷备份（包括实际主Agent的shared/homes/main/state.db）、图表产物、旧镜像/Compose及宿主源码；完整性校验后切换，恢复门户及原自动学习调度。生产原35个图任务、98条专业调用、27产物、124条对话、4条记忆操作及2条旧偏好原记录全部保留，3条专业unknown不变，没有重新迁移记忆。原两条失败回复不改写为成功；本次没有自动重新提交用户旧请求。
+
+真实DS/Docker/Qwen验收在生产状态副本中执行，使用获准的100016轨迹和合成任务上下文，清空外发包中的旧会话/生产记忆；桥接、来源授权、目标及版本真实运行，**没有调用真实主Agent或生产Honcho**，不冒充整条主对话重验。中间100点、每5点采样的102点、全509点均成功生成关联新版本。独立断网执行实际源码并采集ECharts结果，最终各视口有效点数分别100/102/509，序列和时间—地速配对逐项一致，地速最大误差0kt，JS时间表示最大误差0.875ms；1500点为确定性夹具回归，不是1500点真实业务外发。初始生成的实际DS/Qwen共同上下文逐包SHA一致，实际审图均带两个PNG的字节摘要。
+
+图面复核发现初版时间轴被替换成序号、一个区间图grid.right被误当右边界坐标导致过窄。通过真实追加反馈修复时间轴及边距；一条隔离修订反复沿用错误边距建议，按已确认停滞原因取消，保留其1条发送后unknown，不重发。SSH中断后以持久日志/账本观察；取消夹具的父占位导致一次明确ThreadBusy、未发送新模型请求，关闭该已取消父占位后继续。审计器同时修正无时区SCAT时间按UTC解释，不能用宿主时区计算伪差异。模型仍可能漏检或错误表述采样边界，最终采样说明应准确为102点、序号0–505，不声称包含原末点508；不通过降低审图门槛或修改真实回执强行通过。
+
+生产后验：当前会话messages/tasks、指定旧图和PNG、通用记忆本人200，另一身份读取404，专属记忆路由404；旧两轮原话及回复逐字保留。门户、沙箱、自动学习和共享模型代理均active。隔离渲染资源无active，所有已知失败、取消、unknown与副本保留。`var/deploy/visualization/target-data-repair-20261130/` 保存发布/冷备份、result.json及保留新状态的compose-readonly.json恢复配置；未实际回滚或恢复旧库。
+
+服务器证据 `.tmp/latest-plot-repair-20261130/`：latest-turns.private.json、native-admission-arguments.private.json、failed-source-receipts.private.json（仅工具参数及可见原话，未读取隐藏推理）、targeted.log、backend-final.log、real-flow.json、outbound/、numeric-verification.json（初版数值）、numeric-final.json（最终真实时间配对）、layout-cancellation.json、post-validation.json及numeric-audit/。密钥、数据库、原生推理和生产记忆没有下载或提交，只有实际PNG用于图面复核。main/codex两个分支正常快进并原子同步，无关图片保留。
