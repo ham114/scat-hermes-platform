@@ -19,6 +19,7 @@ export interface ResultReference {
   kind: string
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export class HistoryNotFoundError extends HermesApiError {}
 export const validThread = (value: unknown): value is string =>
   typeof value === 'string' && uuid.test(value)
 export const validRun = (value: unknown): value is string =>
@@ -40,6 +41,7 @@ async function get<T>(path: string, signal?: AbortSignal, body?: object): Promis
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
     })
+    if (response.status === 404) throw new HistoryNotFoundError('记录不存在或已过期。')
     if (!response.ok)
       throw new HermesApiError(
         response.status === 404 ? '记录不存在或已过期。' : '暂时无法读取，请重试。',
@@ -266,4 +268,31 @@ export async function renameHistoryThread(thread: string, title: string, revisio
     undefined,
     { title, expected_revision: revision },
   )
+}
+
+export async function deleteHistoryThreads(threadIds: string[]) {
+  if (!threadIds.length || threadIds.length > 100 || !threadIds.every(validThread))
+    throw new HermesApiError('请选择 1 至 100 个会话。')
+  const response = await fetch('/api/v1/hermes/threads', {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-Request-ID': newRequestId() },
+    body: JSON.stringify({ thread_ids: threadIds }),
+    signal: AbortSignal.timeout(30000),
+  })
+  if (!response.ok)
+    throw new HermesApiError(
+      response.status === 409
+        ? '所选会话有正在运行或待确认的请求、任务，请先结束后再删除。'
+        : '服务端删除未确认，请刷新列表核对后重试。',
+    )
+  const data = (await response.json()) as { deleted: string[] }
+  if (
+    !Array.isArray(data.deleted) ||
+    data.deleted.length !== new Set(threadIds).size ||
+    new Set(data.deleted).size !== data.deleted.length ||
+    data.deleted.some((id) => !threadIds.includes(id))
+  )
+    throw new HermesApiError('删除结果未确认，请刷新列表核对。')
+  return data
 }

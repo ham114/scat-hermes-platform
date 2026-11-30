@@ -104,6 +104,11 @@ class ThreadTitleInput(BaseModel):
     expected_revision: int = Field(ge=0)
 
 
+class ThreadDeleteInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    thread_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+
 def _error(exc: HermesRuntimeError) -> JSONResponse:
     code = {"upstream_conflict": 409, "upstream_rate_limited": 429, "upstream_not_found": 404}.get(
         exc.code, 503
@@ -176,6 +181,25 @@ async def list_threads(
         return await asyncio.to_thread(runtime.registry.history_threads, owner, limit, cursor)
     except ValueError:
         raise HTTPException(422, "Invalid history cursor") from None
+
+
+@router.delete("/threads")
+async def delete_threads(body: ThreadDeleteInput, request: Request, runtime: Runtime, owner: Owner):
+    paths = []
+    tasks = getattr(request.app.state, "model_tasks", None)
+    visualizations = getattr(request.app.state, "visualization_tasks", None)
+    if tasks is not None:
+        paths.append(tasks.store.path)
+    if visualizations is not None:
+        paths.append(visualizations.jobs.path)
+    try:
+        return await asyncio.to_thread(
+            runtime.registry.delete_threads, owner, [str(t) for t in body.thread_ids], paths
+        )
+    except ThreadNotFoundError:
+        raise HTTPException(404, "Thread was not found") from None
+    except ThreadBusyError:
+        raise HTTPException(409, "Thread has active requests or tasks") from None
 
 
 @router.patch("/threads/{thread_id}")

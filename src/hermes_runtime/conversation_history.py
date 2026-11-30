@@ -107,6 +107,8 @@ class ConversationHistory:
             CREATE INDEX IF NOT EXISTS conversation_turn_scope ON conversation_turns(scope_key,id);
             CREATE TABLE IF NOT EXISTS conversation_titles(
                 thread_id TEXT PRIMARY KEY, title TEXT NOT NULL, revision INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS conversation_deletions(
+                thread_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
         """)
         db.execute("BEGIN IMMEDIATE")
         if "error_code" not in {
@@ -297,6 +299,91 @@ class ConversationHistory:
             else None,
         }
 
+    def delete_threads(self, owner, threads, task_paths=()):
+        """Remove public chat journals atomically; keep task artifacts and memory separate."""
+        from application.context import ExecutionContext
+        from hermes_runtime.registry import ThreadBusyError, ThreadNotFoundError
+
+        threads = list(dict.fromkeys(threads))
+        task_paths = list(dict.fromkeys(task_paths))
+        if not threads or len(threads) > 100:
+            raise ValueError("invalid_history_limit")
+        with closing(self._connect()) as db, db:
+            for index, path in enumerate(task_paths):
+                db.execute(f"ATTACH DATABASE ? AS tasks{index}", (str(path),))
+            db.execute("BEGIN IMMEDIATE")
+            scopes = []
+            for thread in threads:
+                context = ExecutionContext(owner, thread)
+                if db.execute(
+                    "SELECT 1 FROM conversation_deletions WHERE thread_id=? AND owner_id=?",
+                    (thread, owner),
+                ).fetchone():
+                    continue
+                if not db.execute(
+                    "SELECT 1 FROM runtime_threads WHERE thread_id=? AND owner_id=?",
+                    (thread, owner),
+                ).fetchone():
+                    raise ThreadNotFoundError("Thread not found")
+                if db.execute(
+                    "SELECT 1 FROM runtime_admissions WHERE scope_key=?", (context.scope_key,)
+                ).fetchone():
+                    raise ThreadBusyError("Thread has an active or unresolved request")
+                for index in range(len(task_paths)):
+                    tables = {
+                        row[0] for row in db.execute(f"SELECT name FROM tasks{index}.sqlite_master")
+                    }
+                    if (
+                        "model_tasks" in tables
+                        and db.execute(
+                            f"SELECT 1 FROM tasks{index}.model_tasks WHERE scope=? "
+                            "AND state NOT IN ('completed','succeeded','failed','cancelled','expired','rejected') "
+                            "AND NOT (state='pending' AND expires<=?) LIMIT 1",
+                            (context.scope_key, time.time()),
+                        ).fetchone()
+                    ):
+                        raise ThreadBusyError("Thread has an active task")
+                    if (
+                        "visualization_jobs" in tables
+                        and db.execute(
+                            f"SELECT 1 FROM tasks{index}.visualization_jobs WHERE owner=? AND thread=? "
+                            "AND state NOT IN ('succeeded','failed','cancelled') LIMIT 1",
+                            (owner, thread),
+                        ).fetchone()
+                    ):
+                        raise ThreadBusyError("Thread has an active visualization")
+                scopes.append(context)
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
+            for context in scopes:
+                db.execute(
+                    "DELETE FROM conversation_event_outbox WHERE event_id IN "
+                    "(SELECT event_id FROM conversation_events WHERE owner=? AND thread_id=?)",
+                    (owner, context.thread_id),
+                )
+                db.execute(
+                    "DELETE FROM conversation_events WHERE owner=? AND thread_id=?",
+                    (owner, context.thread_id),
+                )
+                for table in (
+                    "conversation_turns",
+                    "conversation_request_targets",
+                    "turn_context_snapshots",
+                    "runtime_runs",
+                    "runtime_admissions",
+                    "runtime_admission_owners",
+                ):
+                    if table in tables:
+                        db.execute(f"DELETE FROM {table} WHERE scope_key=?", (context.scope_key,))
+                db.execute(
+                    "DELETE FROM conversation_titles WHERE thread_id=?", (context.thread_id,)
+                )
+                db.execute("DELETE FROM runtime_threads WHERE thread_id=?", (context.thread_id,))
+                # IDs only: retries remain safe without retaining message content.
+                db.execute(
+                    "INSERT INTO conversation_deletions VALUES(?,?)", (context.thread_id, owner)
+                )
+        return {"deleted": threads}
+
     def rename_thread(self, owner, thread, title, revision):
         self.require_thread(owner, thread)
         if (
@@ -310,6 +397,12 @@ class ConversationHistory:
             raise ValueError("invalid_thread_title")
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if not db.execute(
+                "SELECT 1 FROM runtime_threads WHERE thread_id=? AND owner_id=?", (thread, owner)
+            ).fetchone():
+                from hermes_runtime.registry import ThreadNotFoundError
+
+                raise ThreadNotFoundError("Thread not found")
             old = db.execute(
                 "SELECT revision FROM conversation_titles WHERE thread_id=?", (thread,)
             ).fetchone()

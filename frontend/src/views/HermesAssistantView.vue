@@ -12,7 +12,18 @@ import WorkspaceIcon from '@/components/WorkspaceIcon.vue'
 import RunEvidencePanel from '@/components/RunEvidencePanel.vue'
 import { isPlotRequest } from '@/lib/plotIntent'
 import { conversationStorageKey } from '@/lib/portalSession'
-import { loadConversationPage, validThread, type HistoryTurn } from '@/api/workspace'
+import {
+  hiddenConversations,
+  historyRemovedEvent,
+  historyStorageChanged,
+  removeBrowserConversations,
+} from '@/lib/conversationHistory'
+import {
+  HistoryNotFoundError,
+  loadConversationPage,
+  validThread,
+  type HistoryTurn,
+} from '@/api/workspace'
 import ModelTaskPanel from '@/components/ModelTaskPanel.vue'
 import VisualizationTaskPanel from '@/components/VisualizationTaskPanel.vue'
 import WorkflowCatalogPanel from '@/components/WorkflowCatalogPanel.vue'
@@ -63,6 +74,8 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 function restore(): Conversation {
   try {
     const value = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as Conversation | null
+    if (value?.threadId && !value.pending && hiddenConversations().includes(value.threadId))
+      return { messages: [] }
     if (!value || (value.threadId && !uuid.test(value.threadId)) || !Array.isArray(value.messages))
       return { messages: [] }
     if (
@@ -196,6 +209,8 @@ const canSend = computed(
 )
 function save() {
   if (!alive) return
+  if (conversation.value.threadId && hiddenConversations().includes(conversation.value.threadId))
+    return
   try {
     sessionStorage.setItem(storageKey, JSON.stringify(conversation.value))
   } catch {
@@ -446,6 +461,11 @@ async function loadThread(value: unknown) {
     if (conversation.value.pending?.runId) void resume()
     if (conversation.value.pending) return
   }
+  if (hiddenConversations().includes(value)) {
+    contextBlocked.value = true
+    error.value = '该会话已在此浏览器移除，请在历史会话页恢复显示或新建会话。'
+    return
+  }
   if (busy.value || conversation.value.pending) {
     contextBlocked.value = true
     error.value = '请先恢复或停止当前运行，再切换会话。'
@@ -482,8 +502,15 @@ async function loadThread(value: unknown) {
       }
     save()
     if (active?.run_id) void resume()
-  } catch {
-    if (token === historyGeneration) error.value = '历史回复暂时不可用，请重试读取。'
+  } catch (e) {
+    if (token === historyGeneration) {
+      if (e instanceof HistoryNotFoundError) {
+        conversation.value = { messages: [] }
+        removeBrowserConversations([value], true)
+        startNew()
+        error.value = '该会话已被删除或不可访问，请新建会话。'
+      } else error.value = '历史回复暂时不可用，请重试读取。'
+    }
   } finally {
     if (token === historyGeneration) historyLoading.value = false
   }
@@ -512,15 +539,38 @@ watch(
     if (follow) void nextTick(() => messageEnd.value?.scrollIntoView?.({ block: 'nearest' }))
   },
 )
+function clearRemovedConversation() {
+  if (busy.value || conversation.value.pending) return
+  if (!conversation.value.threadId || !hiddenConversations().includes(conversation.value.threadId))
+    return
+  controller?.abort()
+  conversation.value.pending = undefined
+  busy.value = false
+  startNew()
+}
+watch(
+  () => busy.value || Boolean(conversation.value.pending),
+  (active) => {
+    if (!active) clearRemovedConversation()
+  },
+)
+function onHistoryStorage(event: StorageEvent) {
+  if (historyStorageChanged(event)) clearRemovedConversation()
+}
 onMounted(() => {
+  window.addEventListener(historyRemovedEvent, clearRemovedConversation)
+  window.addEventListener('storage', onHistoryStorage)
   if (skillHandoff.value) {
     input.value = skillHandoff.value
     skillHandoff.value = ''
   }
   if (route?.query.thread_id) void loadThread(route.query.thread_id)
   else if (conversation.value.pending?.runId) void resume()
+  else if (conversation.value.threadId) void loadThread(conversation.value.threadId)
 })
 onUnmounted(() => {
+  window.removeEventListener(historyRemovedEvent, clearRemovedConversation)
+  window.removeEventListener('storage', onHistoryStorage)
   historyGeneration++
   historyController?.abort()
   save()

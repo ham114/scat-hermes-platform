@@ -53,7 +53,14 @@ class ConversationEvents:
         memory_revision=None,
         memory_enabled=None,
     ):
-        from hermes_runtime.registry import RequestConflictError
+        from hermes_runtime.registry import RequestConflictError, ThreadNotFoundError
+
+        # Serialize with deletion before writing any event/outbox records.
+        if not db.execute(
+            "UPDATE runtime_threads SET owner_id=owner_id WHERE thread_id=? AND owner_id=?",
+            (context.thread_id, context.user_id),
+        ).rowcount:
+            raise ThreadNotFoundError("Thread not found")
 
         sha = hashlib.sha256(content.encode()).hexdigest()
         identity = hashlib.sha256(
@@ -191,13 +198,13 @@ class ConversationEvents:
                 raise ValueError("trusted_user_message_unavailable")
             if "request:" + request not in active:
                 items.append(
-                    dict(
-                        source_ref="chat:" + str(identity) + ":user",
-                        kind="user.message",
-                        actor="user",
-                        content=text,
-                        created_at=at or 0,
-                    )
+                    {
+                        "source_ref": "chat:" + str(identity) + ":user",
+                        "kind": "user.message",
+                        "actor": "user",
+                        "content": text,
+                        "created_at": at or 0,
+                    }
                 )
             # Answers are never imported as user evidence.
         if jobs is not None:
@@ -218,13 +225,13 @@ class ConversationEvents:
                         if hashlib.sha256(content.encode()).hexdigest() != sha:
                             raise ValueError("conversation_event_integrity_failed")
                         items.append(
-                            dict(
-                                source_ref=source,
-                                kind="user.feedback",
-                                actor="user",
-                                content=content,
-                                created_at=at,
-                            )
+                            {
+                                "source_ref": source,
+                                "kind": "user.feedback",
+                                "actor": "user",
+                                "content": content,
+                                "created_at": at,
+                            }
                         )
         return sorted(items, key=lambda item: (item["created_at"], item["source_ref"]))
 

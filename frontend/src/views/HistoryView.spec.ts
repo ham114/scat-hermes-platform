@@ -6,6 +6,7 @@ vi.mock('@/api/workspace', () => ({
   listConversationThreads: vi.fn(),
   loadConversationPage: vi.fn(),
   renameHistoryThread: vi.fn(),
+  deleteHistoryThreads: vi.fn(),
 }))
 const tid = 'a9322722-e12b-4ed1-a2da-180d91056a55'
 const row = {
@@ -22,6 +23,8 @@ const row = {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
+  sessionStorage.clear()
   vi.mocked(api.listConversationThreads).mockResolvedValue({
     items: [{ thread_id: tid, created_at: 1, title: '会话标题', title_revision: 1 }],
     next_cursor: 'more',
@@ -29,6 +32,76 @@ beforeEach(() => {
   vi.mocked(api.loadConversationPage).mockResolvedValue({ items: [row], next_cursor: 'older' })
 })
 describe('Complete conversation history', () => {
+  it('hides locally and restores without deleting on the server', async () => {
+    sessionStorage.setItem(
+      'scat-hermes-conversation-v1',
+      JSON.stringify({ threadId: tid, messages: [row] }),
+    )
+    const wrapper = mount(HistoryView, { global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    await wrapper.get('.history-select-row input').setValue(true)
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text().startsWith('移除所选'))!
+      .trigger('click')
+    expect(api.deleteHistoryThreads).not.toHaveBeenCalled()
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === '确认隐藏')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.history-item')).toHaveLength(0)
+    expect(sessionStorage.getItem('scat-hermes-conversation-v1')).toBeNull()
+    expect(api.deleteHistoryThreads).not.toHaveBeenCalled()
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === '恢复本浏览器隐藏的会话')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.history-item')).toHaveLength(1)
+    wrapper.unmount()
+  })
+  it('keeps cache on rejected deletion and removes it after a confirmed retry', async () => {
+    sessionStorage.setItem(
+      'scat-hermes-conversation-v1',
+      JSON.stringify({ threadId: tid, messages: [row] }),
+    )
+    vi.mocked(api.deleteHistoryThreads)
+      .mockRejectedValueOnce(new Error('任务仍在运行'))
+      .mockResolvedValueOnce({ deleted: [tid] })
+    const wrapper = mount(HistoryView, { global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    await wrapper.get('.history-item').trigger('click')
+    await flushPromises()
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === '移除此会话')!
+      .trigger('click')
+    await wrapper.get('input[value="server"]').setValue(true)
+    expect(wrapper.text()).toContain('全部长期记忆')
+    expect(wrapper.get('.history-delete-panel input[type="checkbox"]').element).toHaveProperty(
+      'checked',
+      false,
+    )
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === '确认永久删除')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('任务仍在运行')
+    expect(wrapper.findAll('.history-item')).toHaveLength(1)
+    expect(sessionStorage.getItem('scat-hermes-conversation-v1')).not.toBeNull()
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === '确认永久删除')!
+      .trigger('click')
+    await flushPromises()
+    expect(api.deleteHistoryThreads).toHaveBeenCalledWith([tid])
+    expect(wrapper.findAll('.history-item')).toHaveLength(0)
+    expect(wrapper.findAll('.history-reply')).toHaveLength(0)
+    expect(sessionStorage.getItem('scat-hermes-conversation-v1')).toBeNull()
+    wrapper.unmount()
+  })
   it('shows question/reply, prepends older turns, and renames with revision', async () => {
     const wrapper = mount(HistoryView, {
       global: { stubs: { RouterLink: { template: '<a><slot/></a>' } } },
@@ -53,7 +126,7 @@ describe('Complete conversation history', () => {
       .findAll('button')
       .find((x) => x.text() === '修改标题')!
       .trigger('click')
-    await wrapper.get('input').setValue('新标题')
+    await wrapper.get('#history-title').setValue('新标题')
     vi.mocked(api.renameHistoryThread).mockResolvedValue({
       thread_id: tid,
       title: '新标题',

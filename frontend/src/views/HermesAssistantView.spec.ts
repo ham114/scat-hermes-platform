@@ -7,6 +7,7 @@ import { parseAnalysisArtifact } from '@/lib/analysisDisplay'
 
 import * as api from '@/api/hermes'
 import type { HermesEvent } from '@/api/hermes'
+import * as historyApi from '@/api/workspace'
 import HermesAssistantView from './HermesAssistantView.vue'
 import WorkflowCatalogPanel from '@/components/WorkflowCatalogPanel.vue'
 
@@ -61,6 +62,24 @@ async function send(wrapper: ReturnType<typeof mount>) {
   await flushPromises()
 }
 describe('Hermes assistant', () => {
+  it('clears cached messages when the server reports that the conversation was deleted', async () => {
+    localStorage.clear()
+    sessionStorage.setItem(
+      key,
+      JSON.stringify({ threadId: tid, messages: [{ role: 'user', text: '不应恢复的旧记录' }] }),
+    )
+    const request = vi
+      .spyOn(historyApi, 'loadConversationPage')
+      .mockRejectedValue(new historyApi.HistoryNotFoundError('记录不存在'))
+    const wrapper = mount(HermesAssistantView)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('不应恢复的旧记录')
+    expect(wrapper.text()).toContain('已被删除或不可访问')
+    expect(sessionStorage.getItem(key)).not.toContain('不应恢复的旧记录')
+    wrapper.unmount()
+    request.mockRestore()
+    localStorage.clear()
+  })
   it('shows and retains a terminal budget failure across refresh', async () => {
     vi.mocked(api.readHermesEvents).mockImplementation(async (_thread, _run, callback) => {
       callback({ event: 'message.delta', run_id: rid, delta: '已读取250/509点', sequence: 1 })
@@ -84,6 +103,9 @@ describe('Hermes assistant', () => {
     restored.unmount()
   })
   it('handles a presentation request locally and clears targets on a new conversation', async () => {
+    const history = vi
+      .spyOn(historyApi, 'loadConversationPage')
+      .mockResolvedValue({ items: [], next_cursor: null })
     localStorage.clear()
     sessionStorage.setItem(key, JSON.stringify({ threadId: tid, messages: [] }))
     const result = parseAnalysisArtifact(fixture, fixture.artifact_id)!
@@ -98,6 +120,7 @@ describe('Hermes assistant', () => {
         },
       },
     })
+    await flushPromises()
     await wrapper.get('#assistant-input').setValue('请将当前结果改成双列。')
     await wrapper.get('.assistant-composer').trigger('submit')
     await flushPromises()
@@ -120,6 +143,7 @@ describe('Hermes assistant', () => {
     expect(wrapper.text()).toContain('先打开')
     expect(api.createHermesRun).not.toHaveBeenCalled()
     wrapper.unmount()
+    history.mockRestore()
     localStorage.clear()
   })
   it('allows corrected parameters after an explicit server rejection', async () => {

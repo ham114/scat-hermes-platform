@@ -1,13 +1,34 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   listConversationThreads,
   loadConversationPage,
   renameHistoryThread,
+  deleteHistoryThreads,
   type HistoryThread,
   type HistoryTurn,
 } from '@/api/workspace'
 import WorkspaceIcon from '@/components/WorkspaceIcon.vue'
+import { memoryRequest } from '@/api/memory'
+import {
+  hiddenConversations,
+  hasRestorableConversations,
+  removeBrowserConversations,
+  restoreHiddenConversations,
+  historyRemovedEvent,
+  historyStorageChanged,
+} from '@/lib/conversationHistory'
+const hidden = ref(hiddenConversations())
+const canRestore = ref(hasRestorableConversations())
+const checked = ref<string[]>([])
+const removing = ref(false)
+const deleteIds = ref<string[]>([])
+const deleteScope = ref('browser')
+const clearMemory = ref(false)
+const notice = ref('')
+const visibleThreads = computed(() =>
+  threads.value.filter((t) => !hidden.value.includes(t.thread_id)),
+)
 const threads = ref<HistoryThread[]>([]),
   turns = ref<HistoryTurn[]>([])
 const selected = ref(''),
@@ -43,7 +64,7 @@ const labels: Record<string, string> = {
   started: '运行中',
 }
 async function refresh(more = false) {
-  if (loading.value) return
+  if (loading.value || removing.value) return
   const token = ++listGeneration
   loading.value = true
   error.value = ''
@@ -64,6 +85,7 @@ async function refresh(more = false) {
   }
 }
 async function select(thread: string, more = false) {
+  if (removing.value) return
   if (more && reading.value) return
   const token = ++generation
   controller?.abort()
@@ -119,8 +141,86 @@ async function rename() {
     if (alive) saving.value = false
   }
 }
-onMounted(() => refresh())
+function syncHidden() {
+  hidden.value = hiddenConversations()
+  canRestore.value = hasRestorableConversations()
+  checked.value = checked.value.filter((id) => !hidden.value.includes(id))
+  if (hidden.value.includes(selected.value)) {
+    generation++
+    controller?.abort()
+    selected.value = ''
+    turns.value = []
+    reading.value = false
+    editing.value = false
+  }
+}
+function onHistoryStorage(event: StorageEvent) {
+  if (historyStorageChanged(event)) syncHidden()
+}
+function beginRemove(ids: string[]) {
+  deleteIds.value = [...ids]
+  deleteScope.value = 'browser'
+  clearMemory.value = false
+  notice.value = ''
+}
+async function removeSelected() {
+  if (removing.value || !deleteIds.value.length) return
+  removing.value = true
+  error.value = ''
+  const ids = [...deleteIds.value]
+  let serverDeleted = false
+  try {
+    if (deleteScope.value === 'server') {
+      await deleteHistoryThreads(ids)
+      serverDeleted = true
+      threads.value = threads.value.filter((t) => !ids.includes(t.thread_id))
+      checked.value = checked.value.filter((id) => !ids.includes(id))
+      if (ids.includes(selected.value)) {
+        generation++
+        controller?.abort()
+        selected.value = ''
+        turns.value = []
+        reading.value = false
+        editing.value = false
+      }
+    }
+    removeBrowserConversations(ids, serverDeleted)
+    syncHidden()
+    notice.value = serverDeleted
+      ? `已删除 ${ids.length} 个会话的浏览器缓存和服务端历史记录。`
+      : `已在此浏览器隐藏 ${ids.length} 个会话，服务端记录仍保留。`
+    deleteIds.value = []
+    if (serverDeleted && clearMemory.value) {
+      try {
+        await memoryRequest('', 'DELETE')
+        notice.value += ' 全部长期记忆清空已提交，后台确认前仍显示待处理；记忆已暂停。'
+      } catch {
+        error.value = '会话已删除，但长期记忆清空未确认，请在记忆页核对。'
+      }
+    }
+  } catch (e) {
+    error.value = serverDeleted
+      ? '服务端记录已删除，但浏览器缓存清理失败，请刷新页面并检查浏览器存储设置。'
+      : e instanceof Error
+        ? e.message
+        : '移除失败，请重试。'
+  } finally {
+    removing.value = false
+  }
+}
+function restoreHidden() {
+  restoreHiddenConversations()
+  syncHidden()
+  void refresh()
+}
+onMounted(() => {
+  void refresh()
+  window.addEventListener(historyRemovedEvent, syncHidden)
+  window.addEventListener('storage', onHistoryStorage)
+})
 onUnmounted(() => {
+  window.removeEventListener(historyRemovedEvent, syncHidden)
+  window.removeEventListener('storage', onHistoryStorage)
   alive = false
   generation++
   listGeneration++
@@ -134,33 +234,117 @@ onUnmounted(() => {
         <span class="workspace-kicker">记录</span>
         <h1>历史会话</h1>
       </div>
-      <button class="secondary-link" :disabled="loading" @click="refresh()">刷新</button>
+      <button class="secondary-link" :disabled="loading || removing" @click="refresh()">
+        刷新
+      </button>
     </header>
     <p v-if="error" class="assistant-error" role="alert">{{ error }}</p>
-    <div v-if="!loading && !threads.length && !error" class="workspace-empty">
+    <p v-if="notice" role="status">{{ notice }}</p>
+    <div v-if="!readonly" class="history-bulk-actions">
+      <label v-if="visibleThreads.length"
+        ><input
+          type="checkbox"
+          :checked="visibleThreads.every((t) => checked.includes(t.thread_id))"
+          :disabled="removing"
+          @change="
+            checked = ($event.target as HTMLInputElement).checked
+              ? visibleThreads.map((t) => t.thread_id)
+              : []
+          "
+        />选择本页</label
+      >
+      <button
+        class="secondary-link"
+        :disabled="!checked.length || removing || loading"
+        @click="beginRemove(checked)"
+      >
+        移除所选（{{ checked.length }}）
+      </button>
+      <button v-if="canRestore" class="secondary-link" :disabled="removing" @click="restoreHidden">
+        恢复本浏览器隐藏的会话
+      </button>
+    </div>
+    <section
+      v-if="deleteIds.length"
+      class="history-delete-panel"
+      role="dialog"
+      aria-labelledby="history-delete-title"
+    >
+      <h2 id="history-delete-title">移除 {{ deleteIds.length }} 个会话</h2>
+      <label
+        ><input
+          v-model="deleteScope"
+          type="radio"
+          value="browser"
+          :disabled="removing"
+        />仅在当前浏览器隐藏</label
+      >
+      <p>清除当前浏览器中的会话缓存，服务端仍保留，可恢复显示。</p>
+      <label
+        ><input
+          v-model="deleteScope"
+          type="radio"
+          value="server"
+          :disabled="removing"
+        />同时永久删除服务端历史记录（SQLite）</label
+      >
+      <p>
+        删除提问、回复、事件和上下文快照；其他设备也无法再读取。生成产物和任务记录保留。正在运行的会话或任务无法删除。
+      </p>
+      <template v-if="deleteScope === 'server'">
+        <label
+          ><input
+            v-model="clearMemory"
+            type="checkbox"
+            :disabled="removing"
+          />同时清空当前账号的全部长期记忆</label
+        >
+        <p>
+          长期记忆可能跨会话归纳，此项会影响其他会话，并暂停记忆；不勾选则保留。远端清理进度可在记忆页查看。
+        </p>
+        <p>永久删除后不能在页面中撤销。</p>
+      </template>
+      <div class="task-buttons">
+        <button class="secondary-link" :disabled="removing" @click="deleteIds = []">取消</button>
+        <button class="primary-link" :disabled="removing" @click="removeSelected">
+          {{ removing ? '正在处理…' : deleteScope === 'server' ? '确认永久删除' : '确认隐藏' }}
+        </button>
+      </div>
+    </section>
+    <div v-if="!loading && !visibleThreads.length && !error" class="workspace-empty">
       <WorkspaceIcon name="clock" :size="32" />
       <h2>还没有会话</h2>
       <router-link class="secondary-link" to="/">开始对话</router-link>
     </div>
     <div class="history-layout">
       <nav class="history-list" aria-label="历史会话列表">
-        <button
-          v-for="thread in threads"
-          :key="thread.thread_id"
-          class="history-item"
-          :class="{ selected: selected === thread.thread_id }"
-          :aria-pressed="selected === thread.thread_id"
-          @click="select(thread.thread_id)"
-        >
-          <WorkspaceIcon name="chat" :size="18" /><span
-            ><strong>{{ thread.title || '会话 · ' + date(thread.created_at) }}</strong
-            ><small>{{ date(thread.created_at) }}</small></span
-          ><WorkspaceIcon name="chevron" :size="16" />
-        </button>
+        <div v-for="thread in visibleThreads" :key="thread.thread_id" class="history-select-row">
+          <input
+            v-if="!readonly"
+            v-model="checked"
+            type="checkbox"
+            :value="thread.thread_id"
+            :aria-label="'选择会话：' + (thread.title || thread.thread_id)"
+            :disabled="removing"
+          />
+          <button
+            :key="thread.thread_id"
+            class="history-item"
+            :class="{ selected: selected === thread.thread_id }"
+            :aria-pressed="selected === thread.thread_id"
+            :disabled="removing"
+            @click="select(thread.thread_id)"
+          >
+            <WorkspaceIcon name="chat" :size="18" /><span
+              ><strong>{{ thread.title || '会话 · ' + date(thread.created_at) }}</strong
+              ><small>{{ date(thread.created_at) }}</small></span
+            ><WorkspaceIcon name="chevron" :size="16" />
+          </button>
+        </div>
         <button
           v-if="threadCursor"
           class="secondary-link"
-          :disabled="loading"
+          :disabled="loading || removing"
           @click="refresh(true)"
         >
           更多会话
@@ -175,6 +359,13 @@ onUnmounted(() => {
             <div class="task-buttons">
               <button v-if="!readonly" class="secondary-link" :disabled="saving" @click="edit">
                 修改标题</button
+              ><button
+                v-if="!readonly"
+                class="secondary-link"
+                :disabled="removing || saving || reading"
+                @click="beginRemove([selected])"
+              >
+                移除此会话</button
               ><router-link
                 v-if="!reading && !error"
                 class="primary-link"
@@ -220,6 +411,34 @@ onUnmounted(() => {
   </section>
 </template>
 <style scoped>
+.history-bulk-actions,
+.history-select-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.history-bulk-actions {
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.history-select-row .history-item {
+  min-width: 0;
+  flex: 1;
+}
+.history-delete-panel {
+  margin-bottom: 24px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.history-delete-panel h2 {
+  font-size: 18px;
+}
+.history-delete-panel p {
+  color: var(--text-muted);
+  line-height: 1.7;
+}
 .history-item strong {
   overflow-wrap: anywhere;
   white-space: normal;
