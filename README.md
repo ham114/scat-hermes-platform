@@ -199,9 +199,9 @@ SQLite 会话事件记录用户原话、助手回复、图卡反馈及任务回�
 
 ### 生成代码、隔离执行与独立审核形成发布链路
 
-绘图模型根据数据与需求编写 ECharts 代码，受信渲染服务使用固定 SHA-256 镜像执行。渲染容器关闭网络、采用只读根文件系统和非 root 用户，移除额外 capabilities，并施加 seccomp、CPU、内存、进程数和执行超时约束。绘图 worker 通过受信启动服务申请渲染，容器内不挂载 Docker socket。
+绘图模型根据数据与需求编写 ECharts 代码，受信渲染服务使用固定 SHA-256 镜像执行。渲染容器关闭网络、采用只读根文件系统和非 root 用户，移除额外 capabilities，并施加 seccomp、CPU、内存、进程数和执行超时约束。绘图 worker 通过受信启动服务申请渲染。
 
-发布前检查实际生成的桌面与手机 PNG，独立审核环节同时读取经哈希核验的候选源码及从数据快照计算的数值、时间范围摘要。审核发现问题后进入修订流程，代码、图片和审核回执均可关联回任务。自动检查能覆盖空白图、视口缺失和部分数据、单位及版式问题；视觉审核仍可能误判，复杂图表还需要结合原始数据与人工复核。[隔离渲染](src/visualization_runtime/sandbox.py) · [审核依据](src/visualization_runtime/review.py) · [制品发布](src/visualization_runtime/publication.py)
+发布前检查实际生成的 PNG，独立审核环节同时读取经哈希核验的候选源码及从数据快照计算的数值、时间范围摘要。审核发现问题后进入修订流程，代码、图片和审核回执均可关联回任务。自动检查能覆盖空白图、视口缺失和部分数据、单位及版式问题；视觉审核仍可能误判，复杂图表还需要结合原始数据与人工复核。[隔离渲染](src/visualization_runtime/sandbox.py) · [审核依据](src/visualization_runtime/review.py) · [制品发布](src/visualization_runtime/publication.py)
 
 ### 持久任务状态与结果未知时的核实机制
 
