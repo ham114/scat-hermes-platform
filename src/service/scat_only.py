@@ -18,6 +18,7 @@ from service.analysis_api import router as analysis_router
 from service.auth import verify_bearer
 from service.errors import install_exception_handlers
 from service.materialization_api import router as materialization_router
+from service.modular_knowledge_api import router as modular_knowledge_router
 from service.request_context import RequestContextMiddleware
 from service.request_limits import RequestLimitsMiddleware
 from service.runtime_validation import validate_scat_configuration
@@ -73,6 +74,7 @@ app.include_router(analysis_router, dependencies=[Depends(verify_bearer)])
 app.include_router(materialization_router, dependencies=[Depends(verify_bearer)])
 app.include_router(scat_router, dependencies=[Depends(verify_bearer)])
 app.include_router(uav_router, dependencies=[Depends(verify_bearer)])
+app.include_router(modular_knowledge_router)
 
 
 async def _database_status() -> str:

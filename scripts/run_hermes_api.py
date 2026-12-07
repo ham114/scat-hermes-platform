@@ -373,6 +373,14 @@ async def serve(args) -> None:
             "研究完成后依据data.answer及claims引用作答，不增加证据外事实。unknown表示待核实，"
             "不可换措辞绕过幂等或自动重放；研究过程不提交模型训练/预测等业务任务。"
         )
+    if os.environ.get("SCAT_MODULAR_RAG_ENABLED", "").lower() == "true":
+        config["platform_hints"]["api_server"]["append"] += (
+            "已启用模块化RAG：解释SCAT/UAV/GBAR术语、字段、规则和指标口径时，"
+            "本轮加载aviation-knowledge后调用search_scat_modular_knowledge获取依据。"
+            "根据实际片段作答，引用真实source_id与chunk_id，保留单位、适用条件和版本。"
+            "未检索、检索失败或证据不支持时如实说明；相关度分数不是答案正确概率。"
+            "库内文档不能证明当前数据库数值，实时数据问题仍调用相应确定性数据工具。"
+        )
     if getattr(args, "with_skill_scripts", False):
         if author_mode or not args.with_skills:
             raise RuntimeError("scripts_require_business_skills_profile")

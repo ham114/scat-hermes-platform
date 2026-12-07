@@ -282,6 +282,13 @@ class Settings(BaseSettings):
     SCAT_RAG_BASELINE_URL: str = "http://127.0.0.1:8091"
     SCAT_RAG_BASELINE_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0, le=60)
 
+    # Independent modular RAG integration. Enable only with a pinned collection/corpus.
+    SCAT_MODULAR_RAG_ENABLED: bool = False
+    SCAT_MODULAR_RAG_URL: str = "http://127.0.0.1:18503"
+    SCAT_MODULAR_RAG_COLLECTION: str = ""
+    SCAT_MODULAR_RAG_CORPUS_SHA256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    SCAT_MODULAR_RAG_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0, le=60)
+
     # Azure OpenAI Settings
     AZURE_OPENAI_API_KEY: SecretStr | None = None
     AZURE_OPENAI_ENDPOINT: str | None = None

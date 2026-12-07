@@ -1,0 +1,9 @@
+{
+  "host": "127.0.0.1",
+  "port": 18503,
+  "rag_project_root": "/home/h3c/project/python/MODULAR-RAG-MCP-SERVER",
+  "settings": "config/settings.yaml",
+  "corpus": "data/prepared_inputs/live40-v4/corpus.jsonl",
+  "collection": "scat_live40_v4_20261207",
+  "corpus_sha256": "208c2322f951ac53028dcb999b75222d4ed4cac945d4122c76dd9544f9d38c96"
+}

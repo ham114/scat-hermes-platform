@@ -40,9 +40,10 @@
     },
     {
       "name": "aviation-knowledge",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "allowed_operations": [
-        "mcp__scat__search_scat_knowledge"
+        "mcp__scat__search_scat_knowledge",
+        "mcp__scat__search_scat_modular_knowledge"
       ],
       "contract": {
         "version": 1,
@@ -55,7 +56,7 @@
       },
       "requires_skills": {},
       "files": {
-        "SKILL.md": "3d5baac0b8673f00858eecccf94b35483dd792209751e5b61684260510f8f082"
+        "SKILL.md": "e339049207696ac66866f26b022b9d100a2e5350702a73da0c6373d781f0b9be"
       }
     },
     {
@@ -157,7 +158,7 @@
         "scat-flight-query": "0.3.0",
         "scat-data-quality": "0.2.0",
         "scat-trajectory-analysis": "0.4.0",
-        "aviation-knowledge": "0.2.0"
+        "aviation-knowledge": "0.3.0"
       },
       "files": {
         "SKILL.md": "1e86e6e232824702d9861e29d2f0e2bc02564ed08e028308a37f632acd798122"

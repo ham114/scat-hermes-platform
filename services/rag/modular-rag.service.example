@@ -1,0 +1,19 @@
+[Unit]
+Description=SCAT modular RAG with local BGE-M3 and Qwen3 reranker
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/h3c/project/python/scat-hermes-platform
+Environment=HF_HUB_OFFLINE=1
+Environment=TRANSFORMERS_OFFLINE=1
+Environment=ANONYMIZED_TELEMETRY=False
+Environment=TOKENIZERS_PARALLELISM=false
+Environment=OMP_NUM_THREADS=4
+ExecStart=/home/h3c/anaconda3/envs/scat-rag-train/bin/python scripts/serve_modular_rag.py --config config/modular-rag-bridge.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

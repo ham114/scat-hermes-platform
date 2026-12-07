@@ -20,6 +20,7 @@ from service.errors import install_exception_handlers
 from service.hermes_api import router as hermes_router
 from service.materialization_api import router as materialization_router
 from service.model_task_api import router as model_task_router
+from service.modular_knowledge_api import router as modular_knowledge_router
 from service.release_maintenance import ReleaseMaintenanceMiddleware, read_only_release
 from service.request_context import RequestContextMiddleware
 from service.request_limits import RequestLimitsMiddleware
@@ -162,6 +163,7 @@ for business_router in [analysis_router, materialization_router, scat_router, ua
     app.include_router(business_router, dependencies=[Depends(verify_bearer)])
 app.include_router(hermes_router)
 app.include_router(model_task_router)
+app.include_router(modular_knowledge_router)
 app.include_router(workflow_router)
 from service.visualization_api import router as visualization_router  # noqa: E402
 

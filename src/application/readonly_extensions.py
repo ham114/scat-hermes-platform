@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
 
+from application.modular_knowledge import ModularKnowledgeSearchInput, ModularKnowledgeService
 from application.readonly import (
     READ_ONLY_TOOLS,
     ReadOnlyApplication,
@@ -109,6 +110,13 @@ class BoundedCfplWorst(WorstPredictionCasesInput):
 
 ALL_READ_ONLY_TOOLS = {
     **READ_ONLY_TOOLS,
+    "search_scat_modular_knowledge": ReadOnlySpec(
+        ModularKnowledgeSearchInput,
+        "检索已启用的模块化航空知识库，返回原始片段、来源版本和定位信息；"
+        "回答需引用实际 source_id、chunk_id。证据不足时明确说明。",
+        database_required=False,
+        timeout=35,
+    ),
     "compare_scat_batch_profiles": ReadOnlySpec(
         BatchComparisonInput,
         "对照两个指定SCAT批次的UTC计划航班量、空轨迹比例以及前十机型或机场，按批次独立统计。",
@@ -208,6 +216,13 @@ def build_extended_business_application() -> ReadOnlyApplication:
         enabled=settings.SCAT_RAG_BASELINE_ENABLED,
         base_url=settings.SCAT_RAG_BASELINE_URL,
         timeout=settings.SCAT_RAG_BASELINE_TIMEOUT_SECONDS,
+    )
+    modular_knowledge = ModularKnowledgeService(
+        enabled=settings.SCAT_MODULAR_RAG_ENABLED,
+        base_url=settings.SCAT_MODULAR_RAG_URL,
+        collection=settings.SCAT_MODULAR_RAG_COLLECTION,
+        corpus_sha256=settings.SCAT_MODULAR_RAG_CORPUS_SHA256,
+        timeout=settings.SCAT_MODULAR_RAG_TIMEOUT_SECONDS,
     )
 
     async def search(**kwargs):
@@ -341,6 +356,7 @@ def build_extended_business_application() -> ReadOnlyApplication:
         "get_scat_flight_phase_stats": flights.get_flight_phase_stats,
         "get_scat_prediction_error_stats": flights.get_prediction_error_stats,
         "search_scat_knowledge": knowledge.search,
+        "search_scat_modular_knowledge": modular_knowledge.search,
         "list_uav_models": uav.list_models,
         "search_uav_flights": search_uav,
         "get_uav_flight_overview": uav.get_flight,
